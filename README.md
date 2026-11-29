@@ -17,6 +17,15 @@ con un **enlace único que contiene un token** (`https://tu-dominio/t/<token>`).
   - **Si olvidas terminar**: tras 1 h sin anotar series, al volver a abrir la app te pregunta
     si lo terminas, con la duración calculada hasta tu última serie (no hasta ahora). Si no
     respondes, a las 24 h se cierra solo y queda marcado como *Cerrada sola* para que lo revises.
+- **Rutinas propias**: cada usuario arma sus rutinas (p. ej. "Pierna", "Torso A") con varios
+  ejercicios en orden, desde **Nueva → Mis rutinas** (o **Ejercicios → Mis rutinas**).
+  - En **Nueva** eliges *Empezar una rutina* o un *Entrenamiento libre*.
+  - Al empezar una rutina se cargan todos sus ejercicios, cada uno con **lo que hiciste la última
+    vez** como objetivo (igual que al agregar un ejercicio suelto). "Siguiente: …" te lleva al
+    próximo ejercicio; puedes saltarte, quitar o agregar ejercicios.
+  - Los ejercicios que quedan sin series no se guardan, así no cuentan como "la última vez".
+  - Cada rutina muestra cuántas veces la hiciste y cuándo fue la última. Borrar una rutina no
+    borra los entrenamientos hechos con ella. Se incluyen en el respaldo JSON.
 - **Registrar sesiones**: fecha, nombre/enfoque, duración, esfuerzo (RPE 1‑10),
   peso corporal y comentarios.
 - **Ejercicios de cada sesión**: series con repeticiones, kilos y RIR (opcional),

@@ -55,13 +55,16 @@ function parseSecondary(v) {
     .join(',');
 }
 
-function parseSession(body, validExerciseIds) {
+// validRoutineId: si la rutina no es del usuario (o ya no existe) la sesión queda sin rutina.
+function parseSession(body, validExerciseIds, validRoutineId = () => false) {
   if (!body || typeof body !== 'object') throw new HttpError(400, 'Cuerpo inválido');
   if (!D.isIsoDate(body.date)) throw new HttpError(400, 'Fecha inválida (usa AAAA-MM-DD)');
   const exercises = Array.isArray(body.exercises) ? body.exercises : [];
   if (exercises.length > 60) throw new HttpError(400, 'Demasiados ejercicios');
+  const routineId = Number(body.routine_id);
   return {
     date: body.date,
+    routine_id: body.routine_id && validRoutineId(routineId) ? routineId : null,
     title: str(body.title, 120, 'title'),
     duration_min: optInt(body.duration_min, 0, 1440, 'duration_min'),
     rpe: optInt(body.rpe, 1, 10, 'rpe'),
@@ -86,6 +89,21 @@ function parseSession(body, validExerciseIds) {
       };
     }),
   };
+}
+
+function parseRoutine(body, validExerciseIds) {
+  if (!body || typeof body !== 'object') throw new HttpError(400, 'Cuerpo inválido');
+  const name = str(body.name, 80, 'name');
+  if (!name) throw new HttpError(400, 'El nombre es obligatorio');
+  const list = Array.isArray(body.exercises) ? body.exercises : [];
+  if (!list.length) throw new HttpError(400, 'Agrega al menos un ejercicio a la rutina');
+  if (list.length > 60) throw new HttpError(400, 'Demasiados ejercicios');
+  const exercises = list.map((ex, i) => {
+    const id = Number(ex && typeof ex === 'object' ? ex.exercise_id : ex);
+    if (!validExerciseIds(id)) throw new HttpError(400, `Ejercicio #${i + 1} no existe`);
+    return id;
+  });
+  return { name, exercises };
 }
 
 // ---------- Acceso a datos ----------
@@ -189,6 +207,12 @@ async function closeStaleSessions(db, spaceId = null) {
       await db.query('DELETE FROM sessions WHERE id = $1 AND in_progress', [s.id]);
     } else {
       const minutes = Math.min(1440, Math.max(1, Math.round((last - new Date(s.created_at).getTime()) / 60000)));
+      // Ejercicios que quedaron sin series (p. ej. de una rutina): no se hicieron, no cuentan como "la última vez".
+      await db.query(
+        `DELETE FROM session_exercises se WHERE se.session_id = $1
+            AND NOT EXISTS (SELECT 1 FROM sets st WHERE st.session_exercise_id = se.id)`,
+        [s.id]
+      );
       await db.query(
         `UPDATE sessions SET in_progress = false, auto_closed = true, duration_min = COALESCE(duration_min, $2),
                 updated_at = now() WHERE id = $1 AND in_progress`,
@@ -208,11 +232,46 @@ async function exerciseIds(q, spaceId) {
   return new Set(rows.map((r) => r.id));
 }
 
+async function routineIds(q, spaceId) {
+  const rows = await q.query('SELECT id FROM routines WHERE space_id = $1', [spaceId]);
+  return new Set(rows.map((r) => r.id));
+}
+
+// Rutinas con sus ejercicios en orden, cuántas veces se hicieron y la última fecha.
+async function listRoutines(q, spaceId) {
+  const routines = await q.query(
+    `SELECT r.id, r.name, r.created_at, r.updated_at,
+            (SELECT COUNT(*)::int FROM sessions s WHERE s.routine_id = r.id AND NOT s.in_progress) AS times,
+            (SELECT MAX(s.date) FROM sessions s WHERE s.routine_id = r.id AND NOT s.in_progress) AS last_date
+       FROM routines r WHERE r.space_id = $1 ORDER BY lower(r.name), r.id`,
+    [spaceId]
+  );
+  const items = await q.query(
+    `SELECT re.routine_id, re.exercise_id, e.name, e.muscle, e.archived
+       FROM routine_exercises re JOIN routines r ON r.id = re.routine_id JOIN exercises e ON e.id = re.exercise_id
+      WHERE r.space_id = $1 ORDER BY re.position`,
+    [spaceId]
+  );
+  return routines.map((r) => ({
+    ...r,
+    exercises: items.filter((it) => it.routine_id === r.id).map(({ routine_id, ...it }) => it),
+  }));
+}
+
+async function writeRoutineExercises(q, routineId, exerciseIdList) {
+  await q.query('DELETE FROM routine_exercises WHERE routine_id = $1', [routineId]);
+  await q.query(
+    `INSERT INTO routine_exercises (routine_id, exercise_id, position)
+     SELECT $1, * FROM unnest($2::int[], $3::int[])`,
+    [routineId, exerciseIdList, exerciseIdList.map((_, i) => i)]
+  );
+}
+
 async function insertSession(q, spaceId, data) {
   const { id } = await q.one(
-    `INSERT INTO sessions (space_id, date, title, duration_min, rpe, bodyweight, notes, in_progress)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-    [spaceId, data.date, data.title, data.duration_min, data.rpe, data.bodyweight, data.notes, data.in_progress]
+    `INSERT INTO sessions (space_id, date, title, duration_min, rpe, bodyweight, notes, in_progress, routine_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+    [spaceId, data.date, data.title, data.duration_min, data.rpe, data.bodyweight, data.notes, data.in_progress, data.routine_id]
   );
   await writeSessionChildren(q, id, data.exercises);
   return id;
@@ -512,7 +571,8 @@ function createApp(dbOrGetter, { serveStatic = true } = {}) {
 
   api.post('/s/:token/sessions', async (req, res) => {
     const ids = await exerciseIds(req.db, req.space.id);
-    const data = parseSession(req.body, (id) => ids.has(id));
+    const rids = await routineIds(req.db, req.space.id);
+    const data = parseSession(req.body, (id) => ids.has(id), (id) => rids.has(id));
     const id = await req.db.tx((q) => insertSession(q, req.space.id, data));
     res.status(201).json(await getSession(req.db, req.space.id, id));
   });
@@ -522,12 +582,13 @@ function createApp(dbOrGetter, { serveStatic = true } = {}) {
     const existing = await req.db.one('SELECT id FROM sessions WHERE id = $1 AND space_id = $2', [id, req.space.id]);
     if (!existing) throw new HttpError(404, 'Sesión no encontrada');
     const ids = await exerciseIds(req.db, req.space.id);
-    const data = parseSession(req.body, (x) => ids.has(x));
+    const rids = await routineIds(req.db, req.space.id);
+    const data = parseSession(req.body, (x) => ids.has(x), (x) => rids.has(x));
     await req.db.tx(async (q) => {
       await q.query(
         `UPDATE sessions SET date = $1, title = $2, duration_min = $3, rpe = $4, bodyweight = $5, notes = $6,
-                in_progress = $7, auto_closed = false, updated_at = now() WHERE id = $8`,
-        [data.date, data.title, data.duration_min, data.rpe, data.bodyweight, data.notes, data.in_progress, id]
+                in_progress = $7, auto_closed = false, routine_id = $8, updated_at = now() WHERE id = $9`,
+        [data.date, data.title, data.duration_min, data.rpe, data.bodyweight, data.notes, data.in_progress, data.routine_id, id]
       );
       await writeSessionChildren(q, id, data.exercises);
     });
@@ -540,6 +601,48 @@ function createApp(dbOrGetter, { serveStatic = true } = {}) {
       req.space.id,
     ]);
     if (!rows.length) throw new HttpError(404, 'Sesión no encontrada');
+    res.json({ deleted: true });
+  });
+
+  // --- Rutinas ---
+  read.get('/routines', async (req, res) => {
+    res.json(await listRoutines(req.db, req.space.id));
+  });
+
+  const findRoutine = async (req) => {
+    const id = optInt(req.params.id, 1, 2147483647, 'id');
+    const r = await req.db.one('SELECT id FROM routines WHERE id = $1 AND space_id = $2', [id, req.space.id]);
+    if (!r) throw new HttpError(404, 'Rutina no encontrada');
+    return r;
+  };
+  const routineById = async (req, id) => (await listRoutines(req.db, req.space.id)).find((r) => r.id === id);
+
+  api.post('/s/:token/routines', async (req, res) => {
+    const ids = await exerciseIds(req.db, req.space.id);
+    const data = parseRoutine(req.body, (id) => ids.has(id));
+    const id = await req.db.tx(async (q) => {
+      const row = await q.one('INSERT INTO routines (space_id, name) VALUES ($1, $2) RETURNING id', [req.space.id, data.name]);
+      await writeRoutineExercises(q, row.id, data.exercises);
+      return row.id;
+    });
+    res.status(201).json(await routineById(req, id));
+  });
+
+  api.put('/s/:token/routines/:id', async (req, res) => {
+    const { id } = await findRoutine(req);
+    const ids = await exerciseIds(req.db, req.space.id);
+    const data = parseRoutine(req.body, (x) => ids.has(x));
+    await req.db.tx(async (q) => {
+      await q.query('UPDATE routines SET name = $1, updated_at = now() WHERE id = $2', [data.name, id]);
+      await writeRoutineExercises(q, id, data.exercises);
+    });
+    res.json(await routineById(req, id));
+  });
+
+  // Borrar una rutina no borra los entrenamientos hechos con ella.
+  api.delete('/s/:token/routines/:id', async (req, res) => {
+    const { id } = await findRoutine(req);
+    await req.db.query('DELETE FROM routines WHERE id = $1', [id]);
     res.json({ deleted: true });
   });
 
@@ -563,7 +666,7 @@ function createApp(dbOrGetter, { serveStatic = true } = {}) {
     const ids = await req.db.query('SELECT id FROM sessions WHERE space_id = $1 ORDER BY date, id', [req.space.id]);
     const sessions = [];
     for (const { id } of ids) {
-      const { id: _id, space_id, exercises, ...s } = await getSession(req.db, req.space.id, id);
+      const { id: _id, space_id, routine_id, exercises, ...s } = await getSession(req.db, req.space.id, id);
       sessions.push({ ...s, exercises: exercises.map(({ exercise_id, muscle, secondary, ...e }) => e) });
     }
     res.set('Content-Disposition', `attachment; filename="entrenamientos-${D.todayIso()}.json"`);
@@ -574,6 +677,7 @@ function createApp(dbOrGetter, { serveStatic = true } = {}) {
       space: { name: req.space.name, weekly_goal: req.space.weekly_goal },
       exercises: (await listExercises(req.db, req.space.id)).map(({ id, uses, ...e }) => e),
       sessions,
+      routines: (await listRoutines(req.db, req.space.id)).map((r) => ({ name: r.name, exercises: r.exercises.map((e) => e.name) })),
     });
   });
 
@@ -613,6 +717,17 @@ function createApp(dbOrGetter, { serveStatic = true } = {}) {
         const valid = new Set(byName.values());
         await insertSession(q, spaceId, parseSession({ ...s, exercises }, (id) => valid.has(id)));
         count += 1;
+      }
+      // Rutinas del respaldo (por nombre); las que ya existen con ese nombre no se tocan.
+      const routineNames = new Set((await listRoutines(q, spaceId)).map((r) => r.name.toLowerCase()));
+      for (const r of Array.isArray(body.routines) ? body.routines : []) {
+        const name = str(String((r && r.name) || ''), 80, 'name');
+        const names = (Array.isArray(r && r.exercises) ? r.exercises : []).map((n) => str(String(n || ''), 80, 'name')).filter(Boolean);
+        if (!name || !names.length || routineNames.has(name.toLowerCase())) continue;
+        for (const n of names) if (!byName.has(n.toLowerCase())) await addExercise(n, 'otro', '', false);
+        const row = await q.one('INSERT INTO routines (space_id, name) VALUES ($1, $2) RETURNING id', [spaceId, name]);
+        await writeRoutineExercises(q, row.id, names.slice(0, 60).map((n) => byName.get(n.toLowerCase())));
+        routineNames.add(name.toLowerCase());
       }
       return count;
     });

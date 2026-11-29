@@ -107,6 +107,7 @@
       bodyweight: numOrNull(draft.bodyweight),
       notes: draft.notes,
       in_progress: !!draft.in_progress,
+      routine_id: draft.routine_id || null,
       exercises: draft.exercises.map((ex) => ({
         exercise_id: ex.exercise_id,
         rest_sec: numOrNull(ex.rest_sec),
@@ -322,6 +323,9 @@
     [/^#\/en-vivo\/(\d+)$/, (m) => viewLive(Number(m[1]))],
     [/^#\/ejercicios$/, () => viewExercises()],
     [/^#\/ejercicio\/(\d+)$/, (m) => viewExercise(Number(m[1]))],
+    [/^#\/rutinas$/, () => viewRoutines()],
+    [/^#\/rutina\/nueva$/, () => viewRoutineEditor(null)],
+    [/^#\/rutina\/(\d+)$/, (m) => viewRoutineEditor(Number(m[1]))],
     [/^#\/ajustes$/, () => viewSettings()],
     [/^#\/usuarios$/, () => viewUsers()],
   ];
@@ -390,7 +394,7 @@
       found = routes.find(([re]) => re.test(hash));
       if (!found) { location.replace('#/resumen'); return; }
     }
-    const section = { 'en-vivo': asMatch ? 'sesiones' : 'sesion', usuarios: 'ajustes' }[hash.split(/[/?]/)[1]]
+    const section = { 'en-vivo': asMatch ? 'sesiones' : 'sesion', usuarios: 'ajustes', rutinas: 'sesion', rutina: 'sesion' }[hash.split(/[/?]/)[1]]
       || (asMatch && hash.startsWith('#/sesion/') ? 'sesiones' : hash.split(/[/?]/)[1]);
     view.innerHTML = '<p class="muted">Cargando…</p>';
     window.scrollTo(0, 0);
@@ -783,8 +787,9 @@
   async function lastTime(exerciseId, excludeSessionId) {
     const key = `${exerciseId}:${excludeSessionId || ''}`;
     if (!lastCache.has(key)) {
-      lastCache.set(key, api('GET', `/exercises/${exerciseId}/history?limit=3`).then((h) =>
-        h.history.find((x) => x.session_id !== excludeSessionId) || null
+      // Se saltan las veces sin series (p. ej. un ejercicio de rutina que quedó sin hacer).
+      lastCache.set(key, api('GET', `/exercises/${exerciseId}/history?limit=5`).then((h) =>
+        h.history.find((x) => x.session_id !== excludeSessionId && x.sets.length) || null
       ));
     }
     return lastCache.get(key);
@@ -1009,18 +1014,76 @@
   // Se anota a medida que entrenas: agregas un ejercicio, confirmas cada serie y todo se guarda solo.
   const liveKey = (id) => `entrenos:live:${token}:${id}`;
 
-  async function viewStartLive() {
+  // "4 ejercicios · Sentadilla, Prensa, Curl femoral…"
+  const routineSummary = (r) => {
+    const names = r.exercises.map((e) => e.name);
+    const shown = names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : '');
+    return `${names.length} ejercicio${names.length === 1 ? '' : 's'} · ${shown}`;
+  };
+  const routineLast = (r) => (r.last_date
+    ? `Última vez: ${fmtDate(r.last_date, { day: 'numeric', month: 'short', year: r.last_date.slice(0, 4) === todayIso().slice(0, 4) ? undefined : 'numeric' })} · ${r.times} ${r.times === 1 ? 'vez' : 'veces'}`
+    : 'Aún no la haces');
+
+  // Empieza un entrenamiento en vivo con todos los ejercicios de la rutina cargados; en cada uno
+  // se ve (y se propone como objetivo) lo que hiciste la última vez.
+  async function startRoutine(r) {
     const active = await api('GET', '/sessions/active');
+    if (active) {
+      toast('Ya tienes un entrenamiento en curso');
+      location.hash = `#/en-vivo/${active.id}`;
+      return;
+    }
+    lastCache.clear();
+    const lasts = await Promise.all(r.exercises.map((e) => lastTime(e.exercise_id).catch(() => null)));
+    const s = await api('POST', '/sessions', {
+      date: todayIso(),
+      title: r.name,
+      in_progress: true,
+      routine_id: r.id,
+      exercises: r.exercises.map((e, i) => ({ exercise_id: e.exercise_id, rest_sec: lasts[i] ? lasts[i].rest_sec : null, notes: '', sets: [] })),
+    });
+    location.hash = `#/en-vivo/${s.id}`;
+  }
+
+  async function viewStartLive() {
+    const [active, routines] = await Promise.all([api('GET', '/sessions/active'), api('GET', '/routines')]);
     if (active) { location.replace(`#/en-vivo/${active.id}`); return; }
     view.innerHTML = `
       <div class="page-head"><h1>Nuevo entrenamiento</h1></div>
-      <form id="start" class="card stack" autocomplete="off">
-        <p class="muted" style="margin:0">Empieza ahora y ve anotando cada ejercicio y serie a medida que la haces.
-          Verás lo que hiciste la vez anterior para superarlo. Se guarda solo.</p>
-        <label class="field">Nombre / enfoque (opcional)<input name="title" placeholder="Ej.: Torso, Pierna, Push…" maxlength="120"></label>
-        <button class="btn" type="submit">Empezar entrenamiento</button>
-      </form>
+      <div class="stack">
+        <section class="card">
+          <h2>Empezar una rutina ${routines.length ? '<a class="btn ghost small" href="#/rutinas">Mis rutinas</a>' : ''}</h2>
+          ${routines.length ? `<div class="routine-list">${routines.map((r) => `
+            <div class="routine-row">
+              <div class="name">
+                <strong>${esc(r.name)}</strong>
+                <div class="muted small">${esc(routineSummary(r))}</div>
+                <div class="muted small">${esc(routineLast(r))}</div>
+              </div>
+              <button type="button" class="btn small" data-start="${r.id}">Empezar</button>
+            </div>`).join('')}</div>`
+            : `<p class="muted" style="margin-top:0">Arma rutinas con los ejercicios que sueles hacer juntos y empiézalas con un toque:
+                se cargan todos sus ejercicios con lo que hiciste la última vez.</p>
+               <a class="btn ghost" href="#/rutina/nueva">+ Crear rutina</a>`}
+        </section>
+        <form id="start" class="card stack" autocomplete="off">
+          <h2 style="margin:0">Entrenamiento libre</h2>
+          <p class="muted" style="margin:0">Empieza ahora y ve anotando cada ejercicio y serie a medida que la haces.
+            Verás lo que hiciste la vez anterior para superarlo. Se guarda solo.</p>
+          <label class="field">Nombre / enfoque (opcional)<input name="title" placeholder="Ej.: Torso, Pierna, Push…" maxlength="120"></label>
+          <button class="btn" type="submit">Empezar entrenamiento</button>
+        </form>
+      </div>
       <p class="muted small" style="margin-top:16px">¿Quieres registrar un entrenamiento que ya hiciste? <a href="#/sesion/manual">Registrar sesión pasada</a></p>`;
+    $$('[data-start]').forEach((b) => b.addEventListener('click', async () => {
+      $$('[data-start]').forEach((x) => { x.disabled = true; });
+      try {
+        await startRoutine(routines.find((r) => r.id === Number(b.dataset.start)));
+      } catch (err) {
+        toast(err.status ? err.message : 'Sin conexión. Inténtalo de nuevo.', true);
+        $$('[data-start]').forEach((x) => { x.disabled = false; });
+      }
+    }));
     $('#start').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = e.target.querySelector('[type=submit]');
@@ -1059,7 +1122,10 @@
       lasts.set(ex.exercise_id, await lastTime(ex.exercise_id, id).catch(() => null));
     }));
 
-    let open = draft.exercises[draft.exercises.length - 1] || null; // ejercicio expandido
+    // Ejercicio expandido. En una rutina: el último en que anotaste series (o el primero si aún no empiezas);
+    // en un entrenamiento libre, el último que agregaste.
+    const lastWorked = [...draft.exercises].reverse().find((ex) => ex.sets.length);
+    let open = (draft.routine_id ? lastWorked || draft.exercises[0] : draft.exercises[draft.exercises.length - 1]) || null;
     const nextVals = new WeakMap(); // lo escrito en "siguiente serie", por ejercicio
 
     // ---------- Autoguardado ----------
@@ -1156,9 +1222,13 @@
             <button type="button" class="ex-card live-ex collapsed" data-act="open" data-i="${i}">
               <strong>${i + 1}. ${esc(info.name)}</strong>
               ${beat ? '<span class="beat">🏆</span>' : ''}
-              <span class="muted small">${ex.sets.length ? esc(fmtSets(ex.sets)) : 'sin series'}</span>
+              <span class="muted small">${ex.sets.length
+                ? esc(fmtSets(ex.sets))
+                : `Pendiente${last ? ` · última vez: ${esc(fmtSets(last.sets))}` : ''}`}</span>
             </button>`;
         }
+        const nextEx = draft.exercises[i + 1];
+        const nextName = nextEx && (state.exById.get(nextEx.exercise_id) || {}).name;
         const next = nextOf(ex);
         const target = last?.sets[ex.sets.length];
         return `
@@ -1198,6 +1268,7 @@
               </div>
               <label class="field">Comentarios del ejercicio<input data-i="${i}" data-f="notes" value="${esc(ex.notes)}" placeholder="Técnica, sensaciones, ajustes de máquina…" maxlength="2000"></label>
             </details>
+            ${nextEx && ex.sets.length ? `<button type="button" class="btn ghost next-ex" data-act="open-next" data-i="${i}">Siguiente: ${esc(nextName || 'ejercicio')} →</button>` : ''}
           </div>`;
       }).join('');
     };
@@ -1227,10 +1298,13 @@
       const last = lasts.get(ex.exercise_id);
       switch (b.dataset.act) {
         case 'open':
-          open = ex;
+        case 'open-next': {
+          const k = b.dataset.act === 'open-next' ? i + 1 : i;
+          open = draft.exercises[k];
           render();
-          $(`.live-ex[data-i="${i}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          $(`.live-ex[data-i="${k}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           return;
+        }
         case 'step': {
           const cur = nextOf(ex);
           const v = Math.max(0, Math.round(((numOrNull(cur[b.dataset.f]) || 0) + Number(b.dataset.d)) * 100) / 100);
@@ -1301,6 +1375,10 @@
               ${withSets.length ? 'La duración se calculó hasta esa serie.' : ''}</p>` : ''}
             <p style="margin:0">${withSets.length} ejercicio${withSets.length === 1 ? '' : 's'} · ${nSets} serie${nSets === 1 ? '' : 's'}${compared.length ? `<br>🏆 Superaste la vez anterior en <strong>${beaten.length} de ${compared.length}</strong> ejercicio${compared.length === 1 ? '' : 's'}` : ''}</p>
             ${withSets.length ? '' : '<p class="hint warn">No anotaste ninguna serie. Puedes descartar este entrenamiento.</p>'}
+            ${withSets.length && withSets.length < draft.exercises.length ? (() => {
+              const skipped = draft.exercises.filter((ex) => !ex.sets.length).map((ex) => (state.exById.get(ex.exercise_id) || {}).name || '¿?');
+              return `<p class="hint">Sin series, no se guardan: ${esc(skipped.join(', '))}.</p>`;
+            })() : ''}
             <div class="fields">
               <label class="field">Duración (min)<input inputmode="numeric" name="duration_min" value="${minutes}"></label>
               <label class="field">Esfuerzo (RPE 1-10)<select name="rpe"><option value="">—</option>${[...Array(10)].map((_, i) => `<option>${i + 1}</option>`).join('')}</select></label>
@@ -1338,7 +1416,11 @@
         btn.disabled = true;
         finished = true;
         await stopSaving(); // que un guardado pendiente no vuelva a marcarla "en curso"
-        const final = { ...draft, in_progress: false, duration_min: fd.get('duration_min'), rpe: fd.get('rpe'), bodyweight: fd.get('bodyweight'), notes: fd.get('notes') };
+        // Los ejercicios sin series (p. ej. de la rutina, que te saltaste) no se guardan.
+        const final = {
+          ...draft, in_progress: false, duration_min: fd.get('duration_min'), rpe: fd.get('rpe'), bodyweight: fd.get('bodyweight'), notes: fd.get('notes'),
+          exercises: draft.exercises.filter((ex) => ex.sets.length),
+        };
         try {
           await api('PUT', `/sessions/${id}`, sessionPayload(final));
           store.del(liveKey(id));
@@ -1561,6 +1643,155 @@
     }
   }
 
+  // ================= Vista: Rutinas =================
+  async function viewRoutines() {
+    const routines = await api('GET', '/routines');
+    view.innerHTML = `
+      <div class="page-head">
+        <div>
+          <a href="#/sesion/nueva" class="muted small">‹ Nuevo entrenamiento</a>
+          <h1>Mis rutinas</h1>
+        </div>
+        <a class="btn" href="#/rutina/nueva">+ Nueva rutina</a>
+      </div>
+      ${routines.length ? `<div class="routine-list">${routines.map((r) => `
+        <div class="routine-row card">
+          <a class="name" href="#/rutina/${r.id}">
+            <strong>${esc(r.name)}</strong>
+            <div class="muted small">${esc(routineSummary(r))}</div>
+            <div class="muted small">${esc(routineLast(r))}</div>
+          </a>
+          <a class="btn ghost small" href="#/rutina/${r.id}">Editar</a>
+          <button type="button" class="btn small" data-start="${r.id}">Empezar</button>
+        </div>`).join('')}</div>`
+        : `<div class="empty"><p>Aún no tienes rutinas.<br>Crea una con los ejercicios que sueles hacer juntos
+            (p. ej. “Pierna” o “Torso A”) y empiézala desde <strong>Nueva</strong>.</p>
+            <a class="btn" href="#/rutina/nueva">+ Crear rutina</a></div>`}`;
+    $$('[data-start]').forEach((b) => b.addEventListener('click', async () => {
+      $$('[data-start]').forEach((x) => { x.disabled = true; });
+      try {
+        await startRoutine(routines.find((r) => r.id === Number(b.dataset.start)));
+      } catch (err) {
+        toast(err.status ? err.message : 'Sin conexión. Inténtalo de nuevo.', true);
+        $$('[data-start]').forEach((x) => { x.disabled = false; });
+      }
+    }));
+  }
+
+  async function viewRoutineEditor(id) {
+    lastCache.clear();
+    await loadExercises();
+    let routine = null;
+    if (id) {
+      routine = (await api('GET', '/routines')).find((r) => r.id === id);
+      if (!routine) { toast('Rutina no encontrada', true); location.replace('#/rutinas'); return; }
+    }
+    const draft = { name: routine ? routine.name : '', exercises: routine ? routine.exercises.map((e) => e.exercise_id) : [] };
+
+    view.innerHTML = `
+      <div class="page-head">
+        <div>
+          <a href="#/rutinas" class="muted small">‹ Mis rutinas</a>
+          <h1>${id ? 'Editar rutina' : 'Nueva rutina'}</h1>
+        </div>
+      </div>
+      <form id="routine-form" autocomplete="off">
+        <section class="card">
+          <label class="field">Nombre de la rutina<input name="name" value="${esc(draft.name)}" placeholder="Ej.: Pierna, Torso A, Push…" maxlength="80" required></label>
+        </section>
+        <h2 style="margin:20px 2px 4px">Ejercicios</h2>
+        <p class="muted small" style="margin:0 2px 10px">Al empezar la rutina se cargan en este orden, cada uno con lo que hiciste
+          la última vez como objetivo. Durante el entrenamiento puedes saltarte, quitar o agregar ejercicios.</p>
+        <div id="routine-ex"></div>
+        <button type="button" class="btn ghost" id="add-ex" style="width:100%;margin-top:12px">+ Agregar ejercicio</button>
+        <div class="save-bar">
+          ${id ? '<button type="button" class="btn danger" id="delete">Eliminar</button><span class="spacer"></span>' : ''}
+          <a class="btn ghost" href="#/rutinas">Cancelar</a>
+          <button type="submit" class="btn">Guardar rutina</button>
+        </div>
+      </form>`;
+
+    const form = $('#routine-form');
+    const listEl = $('#routine-ex');
+    const touch = () => { state.dirty = true; };
+
+    const render = () => {
+      if (!draft.exercises.length) {
+        listEl.innerHTML = '<p class="muted card">Agrega los ejercicios de la rutina en el orden en que los haces.</p>';
+        return;
+      }
+      listEl.innerHTML = draft.exercises.map((exId, i) => {
+        const info = state.exById.get(exId) || { name: '¿?', muscle: 'otro', secondary: [] };
+        return `
+          <div class="ex-card">
+            <div class="ex-head">
+              <div class="name">
+                <strong>${i + 1}. ${esc(info.name)}</strong>
+                <div class="chips"><span class="chip main">${esc(muscleLabel(info.muscle))}</span>${info.archived ? '<span class="chip warn">Archivado</span>' : ''}</div>
+              </div>
+              <button type="button" class="btn ghost icon" data-act="up" data-i="${i}" aria-label="Subir" ${i === 0 ? 'disabled' : ''}>↑</button>
+              <button type="button" class="btn ghost icon" data-act="down" data-i="${i}" aria-label="Bajar" ${i === draft.exercises.length - 1 ? 'disabled' : ''}>↓</button>
+              <button type="button" class="btn ghost icon" data-act="remove" data-i="${i}" aria-label="Quitar ejercicio">✕</button>
+            </div>
+            <div class="ex-last" id="rlast-${i}"></div>
+          </div>`;
+      }).join('');
+      draft.exercises.forEach(async (exId, i) => {
+        const last = await lastTime(exId).catch(() => null);
+        const el = $(`#rlast-${i}`);
+        if (el && draft.exercises[i] === exId) {
+          el.textContent = last ? `Última vez (${fmtDate(last.date)}): ${fmtSets(last.sets)}` : 'Aún no lo registras.';
+        }
+      });
+    };
+    render();
+
+    form.addEventListener('input', (e) => { if (e.target.name === 'name') { draft.name = e.target.value; touch(); } });
+    listEl.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      const i = Number(b.dataset.i);
+      const xs = draft.exercises;
+      if (b.dataset.act === 'up') [xs[i - 1], xs[i]] = [xs[i], xs[i - 1]];
+      else if (b.dataset.act === 'down') [xs[i + 1], xs[i]] = [xs[i], xs[i + 1]];
+      else if (b.dataset.act === 'remove') xs.splice(i, 1);
+      touch();
+      render();
+    });
+    $('#add-ex').addEventListener('click', () => pickExercise((exercise) => {
+      draft.exercises.push(exercise.id);
+      touch();
+      render();
+      listEl.lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }));
+
+    $('#delete')?.addEventListener('click', async () => {
+      if (!confirm('¿Eliminar esta rutina? Tus entrenamientos hechos con ella no se borran.')) return;
+      try {
+        await api('DELETE', `/routines/${id}`);
+        state.dirty = false;
+        toast('Rutina eliminada');
+        location.hash = '#/rutinas';
+      } catch (err) { toast(err.message, true); }
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!draft.exercises.length) { toast('Agrega al menos un ejercicio', true); return; }
+      const btn = form.querySelector('[type=submit]');
+      btn.disabled = true;
+      try {
+        await api(id ? 'PUT' : 'POST', id ? `/routines/${id}` : '/routines', draft);
+        state.dirty = false;
+        toast('Rutina guardada ✔');
+        location.hash = '#/rutinas';
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+    });
+  }
+
   // ================= Vista: Ejercicios =================
   async function viewExercises() {
     await loadExercises();
@@ -1568,7 +1799,7 @@
     view.innerHTML = `
       <div class="page-head">
         <h1>Ejercicios</h1>
-        ${ro() ? '' : '<button class="btn" id="new-ex">+ Nuevo</button>'}
+        ${ro() ? '' : '<div class="row"><a class="btn ghost" href="#/rutinas">Mis rutinas</a><button class="btn" id="new-ex">+ Nuevo</button></div>'}
       </div>
       <div class="row" style="margin-bottom:8px">
         <input id="ex-q" placeholder="Buscar…" style="flex:1;min-width:160px">
