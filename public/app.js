@@ -39,8 +39,77 @@
     return Number.isFinite(n) ? n : null;
   };
 
-  // "2×8 @ 65 kg, 1×6 @ 67,5 kg"
+  // ---------- Cardio ----------
+  // Los ejercicios de cardio (trotadora, caminadora, escalera…) se anotan por bloques: minutos, km, ritmo
+  // (min/km), nivel de la máquina e inclinación. El ritmo no se guarda: sale de minutos y km.
+  const has = (v) => v !== null && v !== undefined && String(v).trim() !== '';
+  const isCardioEx = (info) => !!info && info.muscle === 'cardio';
+  const isCardioSet = (s) => !!s && (has(s.minutes) || has(s.distance_km) || has(s.level) || has(s.incline));
+
+  // "6:30" (o "6.30" / "6,30") -> 6,5 min/km. Un número sin separador son minutos.
+  function parsePace(v) {
+    if (!has(v)) return null;
+    const m = String(v).trim().match(/^(\d{1,3})\s*[:.,']\s*(\d{1,2})$/);
+    if (m) return Number(m[2]) < 60 ? Number(m[1]) + Number(m[2]) / 60 : null;
+    const n = numOrNull(v);
+    return n > 0 ? n : null;
+  }
+  // 6,5 -> "6:30"
+  function fmtPace(p) {
+    if (!p || !Number.isFinite(p)) return '';
+    let mm = Math.floor(p);
+    let ss = Math.round((p - mm) * 60);
+    if (ss === 60) { mm += 1; ss = 0; }
+    return `${mm}:${pad(ss)}`;
+  }
+  const paceOf = (s) => {
+    const m = numOrNull(s.minutes), k = numOrNull(s.distance_km);
+    return m > 0 && k > 0 ? m / k : null;
+  };
+  const fmtKmh = (p) => (p ? `${fmtNum(60 / p, 1)} km/h` : '');
+
+  // "30 min · 5 km · 6:00/km · niv. 8 · incl. 2%"
+  function fmtCardio(s) {
+    const m = numOrNull(s.minutes), k = numOrNull(s.distance_km), lv = numOrNull(s.level), inc = numOrNull(s.incline);
+    const p = paceOf(s);
+    return [
+      m !== null && `${fmtNum(m, 1)} min`,
+      k !== null && `${fmtNum(k, 2)} km`,
+      p && `${fmtPace(p)}/km`,
+      lv !== null && `niv. ${fmtNum(lv, 1)}`,
+      inc !== null && `incl. ${fmtNum(inc, 1)}%`,
+    ].filter(Boolean).join(' · ') || '–';
+  }
+
+  // Completa lo que falta del bloque según lo que escribiste (`changed`):
+  // minutos + ritmo -> km; km + ritmo -> minutos; minutos + km -> ritmo.
+  function linkCardio(v, changed) {
+    const out = { ...v };
+    const m = numOrNull(v.minutes), k = numOrNull(v.distance_km), p = parsePace(v.pace);
+    if (changed === 'pace') {
+      if (p && m > 0) out.distance_km = Math.round((m / p) * 100) / 100;
+      else if (p && k > 0) out.minutes = Math.round(k * p * 10) / 10;
+    } else if (changed === 'minutes' || changed === 'distance_km') {
+      if (m > 0 && k > 0) out.pace = fmtPace(m / k);
+      else if (changed === 'minutes' && m > 0 && p) out.distance_km = Math.round((m / p) * 100) / 100;
+      else if (changed === 'distance_km' && k > 0 && p) out.minutes = Math.round(k * p * 10) / 10;
+    }
+    return out;
+  }
+
+  // Copia de una serie con todos sus campos (pesas y cardio) y el ritmo listo para mostrar.
+  const copySet = (s) => ({
+    reps: s.reps ?? '', weight: s.weight ?? '', rir: s.rir ?? '',
+    minutes: s.minutes ?? '', distance_km: s.distance_km ?? '', level: s.level ?? '', incline: s.incline ?? '',
+    pace: fmtPace(paceOf(s)), done_at: s.done_at,
+  });
+  const emptySet = (info) => (isCardioEx(info)
+    ? { minutes: '', distance_km: '', pace: '', level: '', incline: '' }
+    : { reps: '', weight: '', rir: '' });
+
+  // "2×8 @ 65 kg, 1×6 @ 67,5 kg"   (cardio: "30 min · 5 km · 6:00/km + 10 min · niv. 8")
   function fmtSets(sets) {
+    if (sets.some(isCardioSet)) return sets.map(fmtCardio).join(' + ');
     const groups = [];
     for (const s of sets) {
       const last = groups[groups.length - 1];
@@ -53,7 +122,7 @@
   }
 
   // "8 × 62,5 kg"
-  const fmtSet = (s) => `${s.reps ?? '–'}${s.weight ? ` × ${fmtNum(s.weight, 2)} kg` : ' reps'}`;
+  const fmtSet = (s) => (isCardioSet(s) ? fmtCardio(s) : `${s.reps ?? '–'}${s.weight ? ` × ${fmtNum(s.weight, 2)} kg` : ' reps'}`);
 
   // ---------- Comparación con la vez anterior ----------
   // Misma fórmula que src/stats.js.
@@ -62,6 +131,7 @@
   // Compara una serie con la de la misma posición la vez anterior: 'up' | 'same' | 'down' | 'new'.
   function compareSet(s, prev) {
     if (!prev) return 'new';
+    if (isCardioSet(s) || isCardioSet(prev)) return compareCardio(s, prev);
     const w = numOrNull(s.weight) || 0, r = numOrNull(s.reps) || 0;
     const pw = numOrNull(prev.weight) || 0, pr = numOrNull(prev.reps) || 0;
     if (w === pw && r === pr) return 'same';
@@ -69,8 +139,35 @@
     return 'down';
   }
 
-  // "+2,5 kg" / "+2 reps" / "−1 rep"
+  // Cardio: más km es mejor; con la misma distancia, menos minutos (más rápido); sin km, más minutos;
+  // y si todo lo demás es igual, más nivel o inclinación.
+  function cardioNums(s, prev) {
+    const n = (o, f) => numOrNull(o[f]) || 0;
+    return {
+      k: n(s, 'distance_km'), pk: n(prev, 'distance_km'), m: n(s, 'minutes'), pm: n(prev, 'minutes'),
+      l: n(s, 'level'), pl: n(prev, 'level'), i: n(s, 'incline'), pi: n(prev, 'incline'),
+    };
+  }
+  function compareCardio(s, prev) {
+    const { k, pk, m, pm, l, pl, i, pi } = cardioNums(s, prev);
+    if (k === pk && m === pm && l === pl && i === pi) return 'same';
+    if (k !== pk && (m === pm || (k && pk))) return k > pk ? 'up' : 'down';
+    if (m !== pm) return k && k === pk ? (m < pm ? 'up' : 'down') : (m > pm ? 'up' : 'down');
+    if (l !== pl) return l > pl ? 'up' : 'down';
+    return i > pi ? 'up' : 'down';
+  }
+
+  // "+2,5 kg" / "+2 reps" / "−1 rep"   (cardio: "+0,5 km" / "−2 min" / "+1 niv.")
   function setDelta(s, prev) {
+    if (isCardioSet(s) || isCardioSet(prev)) {
+      const { k, pk, m, pm, l, pl, i, pi } = cardioNums(s, prev);
+      const sg = (n) => (n > 0 ? '+' : '−');
+      if (k !== pk && (m === pm || (k && pk))) return `${sg(k - pk)}${fmtNum(Math.abs(k - pk), 2)} km`;
+      if (m !== pm) return `${sg(m - pm)}${fmtNum(Math.abs(m - pm), 1)} min`;
+      if (l !== pl) return `${sg(l - pl)}${fmtNum(Math.abs(l - pl), 1)} niv.`;
+      if (i !== pi) return `${sg(i - pi)}${fmtNum(Math.abs(i - pi), 1)}% incl.`;
+      return 'igual';
+    }
     const dw = (numOrNull(s.weight) || 0) - (numOrNull(prev.weight) || 0);
     const dr = (numOrNull(s.reps) || 0) - (numOrNull(prev.reps) || 0);
     const sign = (n) => (n > 0 ? '+' : '−');
@@ -93,6 +190,13 @@
   // ¿Superaste la vez anterior? Por 1RM estimado, por volumen (kg × reps) o, sin kilos, por reps totales.
   function beatLast(sets, last) {
     if (!last || !last.sets.length || !sets.length) return false;
+    if (sets.some(isCardioSet) || last.sets.some(isCardioSet)) {
+      // Cardio: más km en total; con los mismos km, en menos tiempo; sin km, más minutos.
+      const sum = (list) => list.reduce((a, s) => ({ km: a.km + (numOrNull(s.distance_km) || 0), min: a.min + (numOrNull(s.minutes) || 0) }), { km: 0, min: 0 });
+      const a = sum(sets), b = sum(last.sets);
+      if (a.km || b.km) return a.km > b.km || (a.km === b.km && a.min < b.min);
+      return a.min > b.min;
+    }
     const a = setsSummary(sets), b = setsSummary(last.sets);
     return a.best > b.best || a.volume > b.volume || (!a.volume && !b.volume && a.reps > b.reps);
   }
@@ -113,8 +217,12 @@
         rest_sec: numOrNull(ex.rest_sec),
         notes: ex.notes,
         sets: ex.sets
-          .map((s) => ({ reps: numOrNull(s.reps), weight: numOrNull(s.weight), rir: numOrNull(s.rir), done_at: s.done_at || null }))
-          .filter((s) => s.reps !== null || s.weight !== null),
+          .map((s) => ({
+            reps: numOrNull(s.reps), weight: numOrNull(s.weight), rir: numOrNull(s.rir),
+            minutes: numOrNull(s.minutes), distance_km: numOrNull(s.distance_km), level: numOrNull(s.level), incline: numOrNull(s.incline),
+            done_at: s.done_at || null,
+          }))
+          .filter((s) => s.reps !== null || s.weight !== null || s.minutes !== null || s.distance_km !== null),
       })),
     };
   }
@@ -479,7 +587,15 @@
           <div class="kpi"><div class="label">Volumen</div><div class="value">${fmtKg(t.volume)}</div>${delta(t.volume, s.previous.volume, prevLabel)}</div>
           <div class="kpi"><div class="label">Esfuerzo medio</div><div class="value">${t.avgRpe ?? '—'}<small>${t.avgRpe ? ' RPE' : ''}</small></div>
             <span class="delta">${t.exercises} ejercicios distintos</span></div>
+          ${t.cardioMinutes || s.previous.cardioMinutes ? `<div class="kpi"><div class="label">Cardio</div><div class="value">${fmtMin(t.cardioMinutes)}</div>
+            <span class="delta">${t.cardioKm ? `${fmtNum(t.cardioKm, 1)} km · ` : ''}${t.cardioSessions} sesión${t.cardioSessions === 1 ? '' : 'es'}</span>
+            ${delta(t.cardioMinutes, s.previous.cardioMinutes, prevLabel)}</div>` : ''}
         </div>
+
+        ${(s.cardio || []).length ? `<section class="card">
+          <h2>Cardio <small>por tipo</small></h2>
+          ${renderCardio(s.cardio)}
+        </section>` : ''}
 
         <div class="grid-2">
           <section class="card">
@@ -489,7 +605,7 @@
           <section class="card">
             <h2>Evolución
               <span class="segmented" id="metric">
-                ${[['sets', 'Series'], ['volume', 'Kg'], ['sessions', 'Sesiones'], ['minutes', 'Min']].map(([k, l]) => `<button data-metric="${k}" class="${k === state.metric ? 'active' : ''}">${l}</button>`).join('')}
+                ${[['sets', 'Series'], ['volume', 'Kg'], ['sessions', 'Sesiones'], ['minutes', 'Min'], ['cardio', 'Cardio']].map(([k, l]) => `<button data-metric="${k}" class="${k === state.metric ? 'active' : ''}">${l}</button>`).join('')}
               </span>
             </h2>
             <div class="chart-box"><canvas id="chart-evo"></canvas></div>
@@ -620,6 +736,7 @@
         <div><strong>${fmtMin(a.minutes)}</strong><span>entrenando</span></div>
         <div><strong>${fmtNum(a.sets)}</strong><span>series</span></div>
         <div><strong>${fmtKg(a.volume)}</strong><span>levantados</span></div>
+        ${a.cardioMinutes ? `<div><strong>${fmtMin(a.cardioMinutes)}</strong><span>de cardio${a.cardioKm ? ` · ${fmtNum(a.cardioKm, 1)} km` : ''}</span></div>` : ''}
         <div><strong>${a.weekStreak}</strong><span>semana${a.weekStreak === 1 ? '' : 's'} seguidas</span></div>
         <div><strong>${fmtNum(a.sessions / Math.max(1, a.daysSinceFirst / 7), 1)}</strong><span>sesiones/semana</span></div>
         <div><strong>${last}</strong><span>último entreno</span></div>
@@ -635,6 +752,17 @@
         <td class="n">${e.sets}</td><td class="n">${fmtNum(e.reps)}</td>
         <td class="n">${e.bestWeight ? `${fmtNum(e.bestWeight, 2)} kg` : '—'}</td>
         <td class="n">${e.bestE1rm ? `${fmtNum(e.bestE1rm, 1)} kg` : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+
+  function renderCardio(list) {
+    return `<div class="table-wrap"><table class="list">
+      <thead><tr><th>Tipo</th><th class="n">Tiempo</th><th class="n">Km</th><th class="n">Ritmo medio</th><th class="n">Mejor ritmo</th></tr></thead>
+      <tbody>${list.map((c) => `<tr>
+        <td><a href="${L(`#/ejercicio/${c.id}`)}">${esc(c.name)}</a><br><span class="muted small">${c.sessions} sesión${c.sessions === 1 ? '' : 'es'}</span></td>
+        <td class="n">${fmtMin(c.minutes)}</td>
+        <td class="n">${c.km ? fmtNum(c.km, 2) : '—'}</td>
+        <td class="n">${c.avgPace ? `${fmtPace(c.avgPace)}/km<br><span class="muted small">${fmtKmh(c.avgPace)}</span>` : '—'}</td>
+        <td class="n">${c.bestPace ? `${fmtPace(c.bestPace)}/km` : '—'}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
   function renderRecords(list) {
@@ -679,7 +807,7 @@
       }));
       if (!datasets.length) datasets = [{ label: 'Series', data: s.buckets.map(() => 0), backgroundColor: accent }];
     } else {
-      const names = { volume: 'Volumen (kg)', sessions: 'Sesiones', minutes: 'Minutos' };
+      const names = { volume: 'Volumen (kg)', sessions: 'Sesiones', minutes: 'Minutos', cardio: 'Cardio (min)' };
       datasets = [{ label: names[state.metric], data: s.buckets.map((b) => b[state.metric]), backgroundColor: accent, borderRadius: 4 }];
     }
     makeChart($('#chart-evo'), {
@@ -814,7 +942,7 @@
     }
     draft.exercises = draft.exercises.map((e) => ({
       exercise_id: e.exercise_id, rest_sec: e.rest_sec, notes: e.notes || '',
-      sets: e.sets.map((s) => ({ reps: s.reps, weight: s.weight, rir: s.rir, done_at: s.done_at })),
+      sets: e.sets.map(copySet),
     }));
     state.dirty = !!copyFrom;
 
@@ -846,7 +974,10 @@
         </section>
         <h2 style="margin:20px 2px 10px">Ejercicios</h2>
         <div id="ex-list"></div>
-        <button type="button" class="btn ghost" id="add-ex" style="width:100%;margin-top:12px">+ Agregar ejercicio</button>
+        <div class="live-adds">
+          <button type="button" class="btn ghost live-add" id="add-ex">+ Agregar ejercicio</button>
+          <button type="button" class="btn ghost live-add" id="add-cardio">+ Cardio</button>
+        </div>
         <div class="save-bar">
           ${id ? '<button type="button" class="btn danger" id="delete">Eliminar</button><span class="spacer"></span>' : ''}
           <a class="btn ghost" href="#/sesiones">Cancelar</a>
@@ -864,6 +995,8 @@
       }
       exList.innerHTML = draft.exercises.map((ex, i) => {
         const info = state.exById.get(ex.exercise_id) || { name: '¿?', muscle: 'otro', secondary: [] };
+        const cardio = isCardioEx(info);
+        const cin = (s, j, f, label, ph = '') => `<input inputmode="decimal" data-i="${i}" data-j="${j}" data-f="${f}" value="${esc(s[f] ?? '')}" placeholder="${ph}" aria-label="${label} bloque ${j + 1}">`;
         return `
           <div class="ex-card" data-i="${i}">
             <div class="ex-head">
@@ -876,7 +1009,20 @@
               <button type="button" class="btn ghost icon" data-act="remove-ex" data-i="${i}" aria-label="Quitar ejercicio">✕</button>
             </div>
             <div class="ex-last" id="last-${i}"></div>
-            <table class="sets">
+            ${cardio ? `<table class="sets cardio">
+              <thead><tr><th>#</th><th>Min</th><th>Km</th><th>Ritmo</th><th>Nivel</th><th>Incl.%</th><th></th></tr></thead>
+              <tbody>${ex.sets.map((s, j) => `
+                <tr>
+                  <td>${j + 1}</td>
+                  <td>${cin(s, j, 'minutes', 'Minutos')}</td>
+                  <td>${cin(s, j, 'distance_km', 'Km', '–')}</td>
+                  <td>${cin(s, j, 'pace', 'Ritmo (min/km)', 'm:ss')}</td>
+                  <td>${cin(s, j, 'level', 'Nivel', '–')}</td>
+                  <td>${cin(s, j, 'incline', 'Inclinación', '–')}</td>
+                  <td><button type="button" class="btn ghost icon" data-act="remove-set" data-i="${i}" data-j="${j}" aria-label="Quitar bloque">−</button></td>
+                </tr>`).join('')}
+              </tbody>
+            </table>` : `<table class="sets">
               <thead><tr><th>#</th><th>Reps</th><th>Kg</th><th class="rir">RIR</th><th></th></tr></thead>
               <tbody>${ex.sets.map((s, j) => `
                 <tr>
@@ -887,15 +1033,15 @@
                   <td><button type="button" class="btn ghost icon" data-act="remove-set" data-i="${i}" data-j="${j}" aria-label="Quitar serie">−</button></td>
                 </tr>`).join('')}
               </tbody>
-            </table>
+            </table>`}
             <div class="ex-foot">
               <div class="row">
-                <button type="button" class="btn ghost small" data-act="add-set" data-i="${i}">+ Serie</button>
+                <button type="button" class="btn ghost small" data-act="add-set" data-i="${i}">+ ${cardio ? 'Bloque' : 'Serie'}</button>
                 <span class="spacer"></span>
-                <label class="field" style="max-width:130px">Descanso (seg)<input inputmode="numeric" data-i="${i}" data-f="rest_sec" value="${esc(ex.rest_sec ?? '')}" placeholder="90"></label>
-                <button type="button" class="btn ghost small" data-act="timer" data-i="${i}" title="Iniciar temporizador de descanso" style="align-self:flex-end">⏱</button>
+                ${cardio ? '' : `<label class="field" style="max-width:130px">Descanso (seg)<input inputmode="numeric" data-i="${i}" data-f="rest_sec" value="${esc(ex.rest_sec ?? '')}" placeholder="90"></label>
+                <button type="button" class="btn ghost small" data-act="timer" data-i="${i}" title="Iniciar temporizador de descanso" style="align-self:flex-end">⏱</button>`}
               </div>
-              <label class="field">Comentarios del ejercicio<input data-i="${i}" data-f="notes" value="${esc(ex.notes)}" placeholder="Técnica, sensaciones, ajustes de máquina…" maxlength="2000"></label>
+              <label class="field">Comentarios del ejercicio<input data-i="${i}" data-f="notes" value="${esc(ex.notes)}" placeholder="${cardio ? 'Programa, pulsaciones, pisos, sensaciones…' : 'Técnica, sensaciones, ajustes de máquina…'}" maxlength="2000"></label>
             </div>
           </div>`;
       }).join('');
@@ -915,7 +1061,15 @@
       const f = el.dataset.f;
       if (!f) return;
       if (el.dataset.j !== undefined) {
-        draft.exercises[el.dataset.i].sets[el.dataset.j][f] = el.value;
+        const set = draft.exercises[el.dataset.i].sets[el.dataset.j];
+        set[f] = el.value;
+        if (['minutes', 'distance_km', 'pace'].includes(f)) {
+          // Cardio: minutos, km y ritmo se completan entre sí.
+          Object.assign(set, linkCardio(set, f));
+          for (const inp of $$(`input[data-i="${el.dataset.i}"][data-j="${el.dataset.j}"]`, form)) {
+            if (inp !== el && ['minutes', 'distance_km', 'pace'].includes(inp.dataset.f)) inp.value = set[inp.dataset.f] ?? '';
+          }
+        }
       } else if (el.dataset.i !== undefined) {
         draft.exercises[el.dataset.i][f] = el.value;
       } else {
@@ -932,14 +1086,14 @@
       switch (b.dataset.act) {
         case 'add-set': {
           const last = ex.sets[ex.sets.length - 1];
-          ex.sets.push(last ? { ...last } : { reps: '', weight: '', rir: '' });
+          ex.sets.push(last ? { ...last, done_at: undefined } : emptySet(state.exById.get(ex.exercise_id)));
           break;
         }
         case 'remove-set':
           ex.sets.splice(Number(b.dataset.j), 1);
           break;
         case 'remove-ex':
-          if (ex.sets.some((s) => s.reps || s.weight) && !confirm('¿Quitar este ejercicio y sus series?')) return;
+          if (ex.sets.some((s) => s.reps || s.weight || s.minutes || s.distance_km) && !confirm('¿Quitar este ejercicio y sus series?')) return;
           draft.exercises.splice(i, 1);
           break;
         case 'up':
@@ -962,20 +1116,22 @@
       }
     });
 
-    $('#add-ex').addEventListener('click', () => pickExercise(async (exercise) => {
+    const addEditor = async (exercise) => {
       const last = await lastTime(exercise.id, id).catch(() => null);
       draft.exercises.push({
         exercise_id: exercise.id,
         rest_sec: last ? last.rest_sec : null,
         notes: '',
         sets: last && last.sets.length
-          ? last.sets.map((s) => ({ reps: s.reps, weight: s.weight, rir: s.rir }))
-          : [{ reps: '', weight: '', rir: '' }],
+          ? last.sets.map((s) => ({ ...copySet(s), done_at: undefined }))
+          : [emptySet(exercise)],
       });
       persist();
       renderExercises();
       exList.lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }));
+    };
+    $('#add-ex').addEventListener('click', () => pickExercise(addEditor));
+    $('#add-cardio').addEventListener('click', () => pickExercise(addEditor, { cardio: true }));
 
     $('#discard')?.addEventListener('click', () => {
       if (!confirm('¿Descartar el borrador?')) return;
@@ -1113,7 +1269,7 @@
     draft.in_progress = true;
     draft.exercises = draft.exercises.map((e) => ({
       exercise_id: e.exercise_id, rest_sec: e.rest_sec, notes: e.notes || '',
-      sets: e.sets.map((s) => ({ reps: s.reps, weight: s.weight, rir: s.rir, done_at: s.done_at })),
+      sets: e.sets.map(copySet),
     }));
 
     // Última vez de cada ejercicio (objetivo a superar).
@@ -1178,7 +1334,10 @@
         <button type="button" class="btn" id="finish">Terminar</button>
       </div>
       <div id="live-list"></div>
-      <button type="button" class="btn ghost live-add" id="add-ex">+ Agregar ejercicio</button>`;
+      <div class="live-adds">
+        <button type="button" class="btn ghost live-add" id="add-ex">+ Agregar ejercicio</button>
+        <button type="button" class="btn ghost live-add" id="add-cardio">+ Cardio</button>
+      </div>`;
     const list = $('#live-list');
 
     // Siguiente serie: la de la vez anterior (objetivo), sin bajar del peso que ya usaste hoy.
@@ -1186,10 +1345,30 @@
       const target = lasts.get(ex.exercise_id)?.sets[ex.sets.length];
       const prev = ex.sets[ex.sets.length - 1];
       const src = target || prev || {};
+      if (isCardioEx(state.exById.get(ex.exercise_id))) {
+        const { minutes, distance_km, level, incline, pace } = copySet(src);
+        return { minutes, distance_km, level, incline, pace };
+      }
       const weight = target && prev && (prev.weight || 0) > (target.weight || 0) ? prev.weight : src.weight;
       return { reps: src.reps ?? '', weight: weight ?? '', rir: '' };
     };
     const nextOf = (ex) => nextVals.get(ex) || nextDefaults(ex);
+
+    // Guarda lo escrito en "siguiente serie". En cardio completa km, minutos o ritmo y actualiza esos campos
+    // en pantalla (menos el que estás escribiendo).
+    const setNext = (ex, f, value, typing = null) => {
+      let v = { ...nextOf(ex), [f]: value };
+      if (isCardioEx(state.exById.get(ex.exercise_id))) {
+        v = linkCardio(v, f);
+        for (const k of ['minutes', 'distance_km', 'pace']) {
+          const inp = $(`.next-set input[data-next="${k}"]`, list);
+          if (inp && inp !== typing && k !== f) inp.value = v[k] ?? '';
+        }
+        const kmh = $('.next-set [data-kmh]', list);
+        if (kmh) kmh.textContent = fmtKmh(parsePace(v.pace));
+      }
+      nextVals.set(ex, v);
+    };
 
     const cmpLabel = (s, prev) => {
       const c = compareSet(s, prev);
@@ -1231,6 +1410,7 @@
         const nextName = nextEx && (state.exById.get(nextEx.exercise_id) || {}).name;
         const next = nextOf(ex);
         const target = last?.sets[ex.sets.length];
+        const cardio = isCardioEx(info);
         return `
           <div class="ex-card live-ex" data-i="${i}">
             <div class="ex-head">
@@ -1251,6 +1431,21 @@
                 ${cmpLabel(s, last?.sets[j])}
                 <button type="button" class="btn ghost icon" data-act="edit-set" data-i="${i}" data-j="${j}" aria-label="Editar serie ${j + 1}">✎</button>
               </li>`).join('')}</ol>` : ''}
+            ${cardio ? `
+            <div class="next-set" data-i="${i}">
+              <div class="next-label">${ex.sets.length ? `Bloque ${ex.sets.length + 1}` : 'Anota tu cardio'}${target ? ` · a superar: <strong>${esc(fmtSet(target))}</strong>` : ''}</div>
+              <div class="steppers cardio">
+                ${stepper('minutes', 'Minutos', next.minutes, 1, 'decimal')}
+                ${stepper('distance_km', 'Km', next.distance_km, 0.5, 'decimal')}
+              </div>
+              <div class="cardio-extra">
+                <label class="stepper"><span>Ritmo min/km</span><input inputmode="decimal" data-next="pace" value="${esc(next.pace)}" placeholder="m:ss" aria-label="Ritmo en minutos por kilómetro"></label>
+                <label class="stepper"><span>Nivel</span><input inputmode="decimal" data-next="level" value="${esc(next.level)}" placeholder="–" aria-label="Nivel o resistencia de la máquina"></label>
+                <label class="stepper"><span>Incl. %</span><input inputmode="decimal" data-next="incline" value="${esc(next.incline)}" placeholder="–" aria-label="Inclinación en porcentaje"></label>
+              </div>
+              <div class="muted small" data-kmh>${esc(fmtKmh(parsePace(next.pace)))}</div>
+              <button type="button" class="btn done-btn" data-act="done" data-i="${i}">✓ Cardio hecho</button>
+            </div>` : `
             <div class="next-set" data-i="${i}">
               <div class="next-label">Serie ${ex.sets.length + 1}${target ? ` · a superar: <strong>${esc(fmtSet(target))}</strong>` : ''}</div>
               <div class="steppers">
@@ -1259,14 +1454,14 @@
                 <label class="stepper rir"><span>RIR</span><input inputmode="numeric" data-next="rir" value="${esc(next.rir)}" placeholder="–" aria-label="Repeticiones en reserva"></label>
               </div>
               <button type="button" class="btn done-btn" data-act="done" data-i="${i}">✓ Serie hecha</button>
-            </div>
+            </div>`}
             <details class="live-more">
-              <summary>Descanso ${ex.rest_sec ? `${esc(ex.rest_sec)}s` : '90s'} · comentarios${ex.notes ? ' ✎' : ''}</summary>
-              <div class="row" style="flex-wrap:nowrap;align-items:flex-end">
+              <summary>${cardio ? `Comentarios${ex.notes ? ' ✎' : ''}` : `Descanso ${ex.rest_sec ? `${esc(ex.rest_sec)}s` : '90s'} · comentarios${ex.notes ? ' ✎' : ''}`}</summary>
+              ${cardio ? '' : `<div class="row" style="flex-wrap:nowrap;align-items:flex-end">
                 <label class="field" style="max-width:130px">Descanso (seg)<input inputmode="numeric" data-i="${i}" data-f="rest_sec" value="${esc(ex.rest_sec ?? '')}" placeholder="90"></label>
                 <button type="button" class="btn ghost small" data-act="timer" data-i="${i}" title="Iniciar descanso">⏱ Descanso</button>
-              </div>
-              <label class="field">Comentarios del ejercicio<input data-i="${i}" data-f="notes" value="${esc(ex.notes)}" placeholder="Técnica, sensaciones, ajustes de máquina…" maxlength="2000"></label>
+              </div>`}
+              <label class="field">Comentarios del ejercicio<input data-i="${i}" data-f="notes" value="${esc(ex.notes)}" placeholder="${cardio ? 'Programa, pulsaciones, pisos, sensaciones…' : 'Técnica, sensaciones, ajustes de máquina…'}" maxlength="2000"></label>
             </details>
             ${nextEx && ex.sets.length ? `<button type="button" class="btn ghost next-ex" data-act="open-next" data-i="${i}">Siguiente: ${esc(nextName || 'ejercicio')} →</button>` : ''}
           </div>`;
@@ -1283,7 +1478,7 @@
       const ex = card && draft.exercises[card.dataset.i];
       if (!ex) return;
       if (el.dataset.next) {
-        nextVals.set(ex, { ...nextOf(ex), [el.dataset.next]: el.value });
+        setNext(ex, el.dataset.next, el.value, el);
       } else if (el.dataset.f) {
         ex[el.dataset.f] = el.value;
         save();
@@ -1308,21 +1503,28 @@
         case 'step': {
           const cur = nextOf(ex);
           const v = Math.max(0, Math.round(((numOrNull(cur[b.dataset.f]) || 0) + Number(b.dataset.d)) * 100) / 100);
-          nextVals.set(ex, { ...cur, [b.dataset.f]: v });
           $(`.next-set input[data-next="${b.dataset.f}"]`, list).value = v;
+          setNext(ex, b.dataset.f, v);
           return;
         }
         case 'done': {
           const v = nextOf(ex);
-          const set = { reps: numOrNull(v.reps), weight: numOrNull(v.weight), rir: numOrNull(v.rir), done_at: new Date().toISOString() };
-          if (set.reps === null && set.weight === null) { toast('Anota las reps o los kilos', true); return; }
+          const cardio = isCardioEx(state.exById.get(ex.exercise_id));
+          const set = cardio
+            ? {
+              minutes: numOrNull(v.minutes), distance_km: numOrNull(v.distance_km), level: numOrNull(v.level),
+              incline: numOrNull(v.incline), done_at: new Date().toISOString(),
+            }
+            : { reps: numOrNull(v.reps), weight: numOrNull(v.weight), rir: numOrNull(v.rir), done_at: new Date().toISOString() };
+          if (cardio && set.minutes === null && set.distance_km === null) { toast('Anota los minutos o los km', true); return; }
+          if (!cardio && set.reps === null && set.weight === null) { toast('Anota las reps o los kilos', true); return; }
           const prev = last?.sets[ex.sets.length];
           const wasBeaten = beatLast(ex.sets, last);
           ex.sets.push(set);
           nextVals.delete(ex);
           if (!wasBeaten && beatLast(ex.sets, last)) toast('🏆 ¡Superaste la vez anterior!');
           else if (compareSet(set, prev) === 'up') toast(`↑ ${setDelta(set, prev)} vs la vez anterior`);
-          startTimer(numOrNull(ex.rest_sec) || 90);
+          if (!cardio) startTimer(numOrNull(ex.rest_sec) || 90); // después del cardio no hay descanso que contar
           save(true);
           render();
           return;
@@ -1344,7 +1546,7 @@
       }
     });
 
-    $('#add-ex').addEventListener('click', () => pickExercise(async (exercise) => {
+    const addLive = async (exercise) => {
       const last = await lastTime(exercise.id, id).catch(() => null);
       lasts.set(exercise.id, last);
       const ex = { exercise_id: exercise.id, rest_sec: last ? last.rest_sec : null, notes: '', sets: [] };
@@ -1353,7 +1555,9 @@
       save(true);
       render();
       list.lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }));
+    };
+    $('#add-ex').addEventListener('click', () => pickExercise(addLive));
+    $('#add-cardio').addEventListener('click', () => pickExercise(addLive, { cardio: true }));
 
     // Terminar. Si llevas rato sin anotar nada (olvidaste terminar), la duración se calcula hasta tu
     // última serie y no hasta ahora, y el formulario lo explica.
@@ -1449,15 +1653,22 @@
   // Editar o borrar una serie ya anotada en vivo.
   function editLiveSet(ex, j, onDone) {
     const s = ex.sets[j];
+    const cardio = isCardioEx(state.exById.get(ex.exercise_id));
     const m = openModal(`
       <form method="dialog" id="set-form" autocomplete="off">
-        <div class="modal-head"><h2>Serie ${j + 1}</h2><button type="button" class="btn ghost icon" data-close aria-label="Cerrar">✕</button></div>
+        <div class="modal-head"><h2>${cardio ? 'Bloque' : 'Serie'} ${j + 1}</h2><button type="button" class="btn ghost icon" data-close aria-label="Cerrar">✕</button></div>
         <div class="modal-body">
-          <div class="fields">
+          ${cardio ? `<div class="fields">
+            <label class="field">Minutos<input inputmode="decimal" name="minutes" value="${esc(s.minutes ?? '')}"></label>
+            <label class="field">Km<input inputmode="decimal" name="distance_km" value="${esc(s.distance_km ?? '')}" placeholder="–"></label>
+            <label class="field">Ritmo (min/km)<input inputmode="decimal" name="pace" value="${esc(fmtPace(paceOf(s)))}" placeholder="m:ss"></label>
+            <label class="field">Nivel<input inputmode="decimal" name="level" value="${esc(s.level ?? '')}" placeholder="–"></label>
+            <label class="field">Inclinación (%)<input inputmode="decimal" name="incline" value="${esc(s.incline ?? '')}" placeholder="–"></label>
+          </div>` : `<div class="fields">
             <label class="field">Reps<input inputmode="numeric" name="reps" value="${esc(s.reps ?? '')}"></label>
             <label class="field">Kg<input inputmode="decimal" name="weight" value="${esc(s.weight ?? '')}"></label>
             <label class="field">RIR<input inputmode="numeric" name="rir" value="${esc(s.rir ?? '')}" placeholder="–"></label>
-          </div>
+          </div>`}
         </div>
         <div class="modal-foot">
           <button type="button" class="btn danger" id="del-set">Borrar</button>
@@ -1471,9 +1682,30 @@
       m.close();
       onDone();
     });
+    if (cardio) {
+      // Minutos, km y ritmo se completan entre sí, igual que al anotar.
+      $('#set-form', m).addEventListener('input', (e) => {
+        const f = e.target.name;
+        if (!['minutes', 'distance_km', 'pace'].includes(f)) return;
+        const form = e.target.form;
+        const v = linkCardio({ minutes: form.minutes.value, distance_km: form.distance_km.value, pace: form.pace.value }, f);
+        for (const k of ['minutes', 'distance_km', 'pace']) if (k !== f) form[k].value = v[k] ?? '';
+      });
+    }
     $('#set-form', m).addEventListener('submit', (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      if (cardio) {
+        const set = {
+          minutes: numOrNull(fd.get('minutes')), distance_km: numOrNull(fd.get('distance_km')),
+          level: numOrNull(fd.get('level')), incline: numOrNull(fd.get('incline')),
+        };
+        if (set.minutes === null && set.distance_km === null) { toast('Anota los minutos o los km', true); return; }
+        ex.sets[j] = { ...copySet(set), done_at: s.done_at };
+        m.close();
+        onDone();
+        return;
+      }
       const set = { reps: numOrNull(fd.get('reps')), weight: numOrNull(fd.get('weight')), rir: numOrNull(fd.get('rir')) };
       if (set.reps === null && set.weight === null) { toast('Anota las reps o los kilos', true); return; }
       ex.sets[j] = { ...set, done_at: s.done_at };
@@ -1483,15 +1715,16 @@
   }
 
   // Selector de ejercicio (con búsqueda y creación rápida).
-  function pickExercise(onPick) {
+  // { cardio: true }: elegir el tipo de cardio (trotadora, caminadora, escalera…).
+  function pickExercise(onPick, { cardio = false } = {}) {
     const recent = [...state.exercises].filter((e) => !e.archived);
     openModal(`
-      <div class="modal-head"><h2>Agregar ejercicio</h2><button class="btn ghost icon" data-close aria-label="Cerrar">✕</button></div>
+      <div class="modal-head"><h2>${cardio ? 'Tipo de cardio' : 'Agregar ejercicio'}</h2><button class="btn ghost icon" data-close aria-label="Cerrar">✕</button></div>
       <div class="modal-body">
-        <input id="pick-q" placeholder="Buscar ejercicio…" autofocus>
-        <select id="pick-m"><option value="">Todos los grupos</option>${Object.entries(state.muscles).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select>
+        <input id="pick-q" placeholder="${cardio ? 'Buscar: trotadora, escalera…' : 'Buscar ejercicio…'}" ${cardio ? '' : 'autofocus'}>
+        <select id="pick-m"><option value="">Todos los grupos</option>${Object.entries(state.muscles).map(([k, v]) => `<option value="${k}" ${cardio && k === 'cardio' ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
         <div class="pick-list" id="pick-list"></div>
-        <button class="btn ghost" id="pick-new">+ Crear ejercicio nuevo</button>
+        <button class="btn ghost" id="pick-new">+ ${cardio ? 'Otro tipo de cardio' : 'Crear ejercicio nuevo'}</button>
       </div>`);
     const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
     const draw = () => {
@@ -1562,8 +1795,11 @@
     const prevs = await Promise.all(s.exercises.map((ex) =>
       api('GET', `/exercises/${ex.exercise_id}/history?limit=1&before=${id}`).then((h) => h.history[0] || null).catch(() => null)
     ));
-    const allSets = s.exercises.flatMap((ex) => ex.sets);
+    const allSets = s.exercises.filter((ex) => !isCardioEx(ex)).flatMap((ex) => ex.sets);
     const { volume, reps } = setsSummary(allSets);
+    const cardioSets = s.exercises.filter(isCardioEx).flatMap((ex) => ex.sets);
+    const cardioMin = cardioSets.reduce((a, x) => a + (numOrNull(x.minutes) || 0), 0);
+    const cardioKm = cardioSets.reduce((a, x) => a + (numOrNull(x.distance_km) || 0), 0);
     const cmpLabel = (set, prev) => {
       const c = compareSet(set, prev);
       if (c === 'new') return '';
@@ -1590,6 +1826,7 @@
           <div class="kpi"><div class="label">Series</div><div class="value">${allSets.length}</div><span class="delta">${fmtNum(reps)} reps</span></div>
           <div class="kpi"><div class="label">Volumen</div><div class="value">${volume ? fmtKg(volume) : '—'}</div></div>
           <div class="kpi"><div class="label">Peso corporal</div><div class="value">${s.bodyweight ? `${fmtNum(s.bodyweight, 2)}<small> kg</small>` : '—'}</div></div>
+          ${cardioSets.length ? `<div class="kpi"><div class="label">Cardio</div><div class="value">${fmtMin(cardioMin)}</div><span class="delta">${cardioKm ? `${fmtNum(cardioKm, 2)} km` : ''}</span></div>` : ''}
         </div>
         ${s.notes ? `<section class="card"><h2>Comentarios de la sesión</h2><p class="note">${esc(s.notes)}</p></section>` : ''}
         <section>
@@ -1608,7 +1845,18 @@
               <div class="ex-last">${prev
                 ? `Vez anterior (${fmtDate(prev.date)}): ${esc(fmtSets(prev.sets) || 'sin series')}`
                 : 'Primera vez que registra este ejercicio.'}</div>
-              ${ex.sets.length ? `<table class="sets read">
+              ${ex.sets.length && isCardioEx(ex) ? `<table class="sets read">
+                <thead><tr><th>#</th><th>Min</th><th>Km</th><th>Ritmo</th><th>Nivel</th><th>Incl.</th><th>vs. anterior</th></tr></thead>
+                <tbody>${ex.sets.map((set, j) => {
+                  const p = paceOf(set);
+                  const v = (x, d) => (has(x) ? fmtNum(x, d) : '–');
+                  return `<tr>
+                  <td>${j + 1}</td><td>${v(set.minutes, 1)}</td><td>${v(set.distance_km, 2)}</td>
+                  <td>${p ? `${fmtPace(p)}<br><span class="muted small">${fmtKmh(p)}</span>` : '–'}</td>
+                  <td>${v(set.level, 1)}</td><td>${has(set.incline) ? `${fmtNum(set.incline, 1)}%` : '–'}</td>
+                  <td>${cmpLabel(set, prev && prev.sets[j])}</td></tr>`;
+                }).join('')}
+                </tbody></table>` : ex.sets.length ? `<table class="sets read">
                 <thead><tr><th>#</th><th>Reps</th><th>Kg</th><th>RIR</th><th>vs. anterior</th></tr></thead>
                 <tbody>${ex.sets.map((set, j) => `<tr>
                   <td>${j + 1}</td><td>${set.reps ?? '–'}</td><td>${set.weight ? fmtNum(set.weight, 2) : '–'}</td>
@@ -1830,6 +2078,7 @@
     const [h] = await Promise.all([api('GET', `/exercises/${exId}/history?limit=500`), loadExercises()]);
     const ex = state.exById.get(exId);
     const hist = h.history;
+    if (isCardioEx(ex)) return renderCardioExercise(ex, hist);
     view.innerHTML = `
       <div class="page-head">
         <div>
@@ -1892,6 +2141,87 @@
           scales: {
             x: { ticks: { color: text, maxTicksLimit: 10 }, grid: { display: false } },
             y: { position: 'left', ticks: { color: text }, grid: { color: grid } },
+            y2: { position: 'right', beginAtZero: true, ticks: { color: text }, grid: { display: false } },
+          },
+        },
+      });
+    }
+  }
+
+  // Ficha de un tipo de cardio: tiempo, km y ritmo en vez de kilos y 1RM.
+  function renderCardioExercise(ex, hist) {
+    const tot = (sets, f) => sets.reduce((a, x) => a + (numOrNull(x[f]) || 0), 0);
+    const rows = hist.map((x) => {
+      const min = tot(x.sets, 'minutes'), km = tot(x.sets, 'distance_km');
+      const paced = x.sets.filter(paceOf);
+      const p = paced.length ? tot(paced, 'minutes') / tot(paced, 'distance_km') : null;
+      return { ...x, min, km, pace: p };
+    });
+    const totalMin = rows.reduce((a, r) => a + r.min, 0);
+    const totalKm = rows.reduce((a, r) => a + r.km, 0);
+    const best = rows.map((r) => r.pace).filter(Boolean).sort((a, b) => a - b)[0];
+    view.innerHTML = `
+      <div class="page-head">
+        <div>
+          <a href="${L('#/ejercicios')}" class="muted small">‹ Ejercicios</a>
+          <h1>${esc(ex.name)}</h1>
+          <div class="chips" style="margin-top:6px"><span class="chip main">${esc(muscleLabel(ex.muscle))}</span></div>
+        </div>
+        ${ro() ? '' : `<div class="row">
+          <button class="btn ghost small" id="edit">Editar</button>
+          <button class="btn ghost small" id="archive">${ex.archived ? 'Restaurar' : hist.length ? 'Archivar' : 'Eliminar'}</button>
+        </div>`}
+      </div>
+      <div class="stack">
+        <div class="kpis">
+          <div class="kpi"><div class="label">Sesiones</div><div class="value">${hist.length}</div></div>
+          <div class="kpi"><div class="label">Tiempo total</div><div class="value">${totalMin ? fmtMin(totalMin) : '—'}</div></div>
+          <div class="kpi"><div class="label">Distancia total</div><div class="value">${totalKm ? `${fmtNum(totalKm, 1)}<small> km</small>` : '—'}</div></div>
+          <div class="kpi"><div class="label">Mejor ritmo</div><div class="value">${best ? `${fmtPace(best)}<small> /km</small>` : '—'}</div>${best ? `<span class="delta">${fmtKmh(best)}</span>` : ''}</div>
+        </div>
+        ${hist.length > 1 ? '<section class="card"><h2>Progreso <small>minutos y km por sesión</small></h2><div class="chart-box"><canvas id="chart-ex"></canvas></div></section>' : ''}
+        <section class="card">
+          <h2>Historial</h2>
+          ${rows.length ? `<div class="table-wrap"><table class="list">
+            <thead><tr><th>Fecha</th><th>Bloques</th><th class="n">Ritmo</th></tr></thead>
+            <tbody>${rows.map((x) => `<tr>
+              <td><a href="${L(`#/sesion/${x.session_id}`)}">${fmtDate(x.date, { day: 'numeric', month: 'short', year: '2-digit' })}</a>${x.title ? `<br><span class="muted small">${esc(x.title)}</span>` : ''}</td>
+              <td>${esc(fmtSets(x.sets)) || '—'}${x.notes ? `<br><span class="muted small">${esc(x.notes)}</span>` : ''}</td>
+              <td class="n">${x.pace ? `${fmtPace(x.pace)}/km` : '—'}</td></tr>`).join('')}</tbody></table></div>`
+            : `<p class="muted">${ro() ? 'Aún no registra' : 'Aún no has registrado'} este cardio.</p>`}
+        </section>
+      </div>`;
+
+    $('#edit')?.addEventListener('click', () => editExercise(ex, () => route()));
+    $('#archive')?.addEventListener('click', async () => {
+      if (ex.archived) {
+        await api('PATCH', `/exercises/${ex.id}`, { archived: false });
+        toast('Ejercicio restaurado');
+        return route();
+      }
+      if (!confirm(hist.length ? '¿Archivar? Se oculta de la lista pero conserva su historial.' : '¿Eliminar este ejercicio?')) return;
+      const r = await api('DELETE', `/exercises/${ex.id}`);
+      toast(r.archived ? 'Ejercicio archivado' : 'Ejercicio eliminado');
+      location.hash = '#/ejercicios';
+    });
+
+    if (hist.length > 1) {
+      const chron = [...rows].reverse();
+      const { text, grid, accent } = chartDefaults();
+      makeChart($('#chart-ex'), {
+        data: {
+          labels: chron.map((x) => fmtDate(x.date, { day: 'numeric', month: 'short' })),
+          datasets: [
+            { type: 'line', label: 'Km', data: chron.map((x) => x.km || null), borderColor: accent, backgroundColor: accent, tension: 0.3, yAxisID: 'y', spanGaps: true },
+            { type: 'bar', label: 'Minutos', data: chron.map((x) => Math.round(x.min * 10) / 10), backgroundColor: `${MUSCLE_COLORS.cardio}88`, yAxisID: 'y2', borderRadius: 3 },
+          ],
+        },
+        options: {
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'bottom', labels: { color: text, boxWidth: 10 } }, tooltip: { mode: 'index', intersect: false } },
+          scales: {
+            x: { ticks: { color: text, maxTicksLimit: 10 }, grid: { display: false } },
+            y: { position: 'left', beginAtZero: true, ticks: { color: text }, grid: { color: grid } },
             y2: { position: 'right', beginAtZero: true, ticks: { color: text }, grid: { display: false } },
           },
         },

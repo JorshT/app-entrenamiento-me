@@ -64,9 +64,16 @@ const DEFAULT_EXERCISES = [
   ['Elevación de piernas', 'abdomen'],
   ['Rueda abdominal', 'abdomen'],
   ['Hiperextensiones', 'lumbar', ['gluteos']],
+  // Tipos de cardio: se anotan con minutos, km, ritmo, nivel e inclinación (no con reps y kg).
+  ['Trotadora', 'cardio'],
+  ['Caminadora', 'cardio'],
+  ['Escalera (escaladora)', 'cardio'],
+  ['Elíptica', 'cardio'],
+  ['Bicicleta estática', 'cardio'],
+  ['Remo (máquina)', 'cardio'],
   ['Correr', 'cardio'],
   ['Bicicleta', 'cardio'],
-  ['Remo (máquina)', 'cardio'],
+  ['Saltar la cuerda', 'cardio'],
 ];
 
 module.exports = { MUSCLES, DEFAULT_EXERCISES };

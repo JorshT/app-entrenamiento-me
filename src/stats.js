@@ -12,6 +12,12 @@ function e1rm(weight, reps) {
   return reps === 1 ? weight : weight * (1 + reps / 30);
 }
 
+// El cardio se mide en minutos y km, no en series, reps ni kilos.
+const isCardio = (r) => r.muscle === 'cardio';
+
+// Ritmo en minutos por km (null si falta la distancia o el tiempo).
+const pace = (minutes, km) => (minutes > 0 && km > 0 ? minutes / km : null);
+
 function splitSecondary(s) {
   return s ? s.split(',').filter(Boolean) : [];
 }
@@ -21,7 +27,7 @@ function loadRows(db, spaceId, from, to) {
   return db.query(
       `SELECT s.id AS session_id, s.date, s.duration_min, s.rpe,
               se.id AS se_id, e.id AS exercise_id, e.name AS exercise, e.muscle, e.secondary,
-              st.id AS set_id, st.reps, st.weight
+              st.id AS set_id, st.reps, st.weight, st.minutes, st.distance_km
          FROM sessions s
          LEFT JOIN session_exercises se ON se.session_id = s.id
          LEFT JOIN exercises e ON e.id = se.exercise_id
@@ -33,7 +39,10 @@ function loadRows(db, spaceId, from, to) {
 }
 
 function emptyTotals() {
-  return { sessions: 0, days: 0, minutes: 0, sets: 0, reps: 0, volume: 0, avgRpe: null, exercises: 0 };
+  return {
+    sessions: 0, days: 0, minutes: 0, sets: 0, reps: 0, volume: 0, avgRpe: null, exercises: 0,
+    cardioMinutes: 0, cardioKm: 0, cardioSessions: 0,
+  };
 }
 
 function computeTotals(rows) {
@@ -41,11 +50,16 @@ function computeTotals(rows) {
   const sessions = new Map();
   const days = new Set();
   const exercises = new Set();
+  const cardioSessions = new Set();
   for (const r of rows) {
     if (!sessions.has(r.session_id)) sessions.set(r.session_id, r);
     days.add(r.date);
     if (r.exercise_id) exercises.add(r.exercise_id);
-    if (r.set_id) {
+    if (r.set_id && isCardio(r)) {
+      t.cardioMinutes += r.minutes || 0;
+      t.cardioKm += r.distance_km || 0;
+      cardioSessions.add(r.session_id);
+    } else if (r.set_id) {
       t.sets += 1;
       t.reps += r.reps || 0;
       t.volume += (r.reps || 0) * (r.weight || 0);
@@ -54,6 +68,9 @@ function computeTotals(rows) {
   t.sessions = sessions.size;
   t.days = days.size;
   t.exercises = exercises.size;
+  t.cardioSessions = cardioSessions.size;
+  t.cardioMinutes = Math.round(t.cardioMinutes);
+  t.cardioKm = Math.round(t.cardioKm * 10) / 10;
   let rpeSum = 0;
   let rpeN = 0;
   for (const s of sessions.values()) {
@@ -91,7 +108,7 @@ function buildBuckets(period, from, to) {
       buckets.push({ key: mFrom, label: MONTHS[m], from: mFrom, to: D.endOfMonth(mFrom) });
     }
   }
-  return buckets.map((b) => ({ ...b, sessions: 0, sets: 0, volume: 0, minutes: 0, muscles: {} }));
+  return buckets.map((b) => ({ ...b, sessions: 0, sets: 0, volume: 0, minutes: 0, cardio: 0, muscles: {} }));
 }
 
 function periodLabel(period, from) {
@@ -137,9 +154,13 @@ async function allTime(db, spaceId, today) {
     [spaceId]
   );
   const sets = await db.one(
-    `SELECT COUNT(st.id)::int AS sets, COALESCE(SUM(st.reps * st.weight), 0)::float8 AS volume
+    `SELECT COUNT(st.id) FILTER (WHERE e.muscle <> 'cardio')::int AS sets,
+            COALESCE(SUM(st.reps * st.weight) FILTER (WHERE e.muscle <> 'cardio'), 0)::float8 AS volume,
+            COALESCE(SUM(st.minutes) FILTER (WHERE e.muscle = 'cardio'), 0)::float8 AS cardio_minutes,
+            COALESCE(SUM(st.distance_km) FILTER (WHERE e.muscle = 'cardio'), 0)::float8 AS cardio_km
        FROM sets st
        JOIN session_exercises se ON se.id = st.session_exercise_id
+       JOIN exercises e ON e.id = se.exercise_id
        JOIN sessions s ON s.id = se.session_id
       WHERE s.space_id = $1`,
     [spaceId]
@@ -151,6 +172,8 @@ async function allTime(db, spaceId, today) {
     minutes: row.minutes,
     sets: sets.sets,
     volume: Math.round(sets.volume),
+    cardioMinutes: Math.round(sets.cardio_minutes),
+    cardioKm: Math.round(sets.cardio_km * 10) / 10,
     daysSinceFirst: row.first ? D.diffDays(row.first, today) + 1 : 0,
     daysSinceLast: row.last ? D.diffDays(row.last, today) : null,
     weekStreak: await weekStreak(db, spaceId, today),
@@ -163,8 +186,9 @@ async function bestBefore(db, spaceId, before) {
       `SELECT se.exercise_id, st.reps, st.weight
          FROM sets st
          JOIN session_exercises se ON se.id = st.session_exercise_id
+         JOIN exercises e ON e.id = se.exercise_id
          JOIN sessions s ON s.id = se.session_id
-        WHERE s.space_id = $1 AND s.date < $2 AND st.weight > 0 AND st.reps > 0`,
+        WHERE s.space_id = $1 AND s.date < $2 AND st.weight > 0 AND st.reps > 0 AND e.muscle <> 'cardio'`,
       [spaceId, before]
     );
   const best = new Map();
@@ -193,6 +217,7 @@ async function computeStats(db, space, { period = 'week', date, today }) {
 
   const muscles = {};
   const exercises = new Map();
+  const cardio = new Map();
   const seenSessionInBucket = new Set();
   const trainedDays = {};
 
@@ -205,6 +230,26 @@ async function computeStats(db, space, { period = 'week', date, today }) {
       b.minutes += r.duration_min || 0;
     }
     if (!r.set_id) continue;
+
+    if (isCardio(r)) {
+      if (b) b.cardio += r.minutes || 0;
+      const c = cardio.get(r.exercise_id) || {
+        id: r.exercise_id, name: r.exercise, sessions: new Set(), blocks: 0, minutes: 0, km: 0, bestPace: null,
+        pacedMin: 0, pacedKm: 0, // solo los bloques con tiempo y distancia, para el ritmo medio
+      };
+      c.sessions.add(r.session_id);
+      c.blocks += 1;
+      c.minutes += r.minutes || 0;
+      c.km += r.distance_km || 0;
+      const p = pace(r.minutes, r.distance_km);
+      if (p) {
+        if (c.bestPace === null || p < c.bestPace) c.bestPace = p;
+        c.pacedMin += r.minutes;
+        c.pacedKm += r.distance_km;
+      }
+      cardio.set(r.exercise_id, c);
+      continue;
+    }
 
     const vol = (r.reps || 0) * (r.weight || 0);
     const m = (muscles[r.muscle] ||= { muscle: r.muscle, sets: 0, secondarySets: 0, reps: 0, volume: 0 });
@@ -290,15 +335,27 @@ async function computeStats(db, space, { period = 'week', date, today }) {
     totals,
     previous,
     muscles: muscleList,
-    buckets: buckets.map(({ key, label, sessions, sets, volume, minutes, muscles }) => ({
+    buckets: buckets.map(({ key, label, sessions, sets, volume, minutes, cardio, muscles }) => ({
       key,
       label,
       sessions,
       sets,
       volume: Math.round(volume),
       minutes,
+      cardio: Math.round(cardio),
       muscles,
     })),
+    // Cardio por tipo (trotadora, escalera…): minutos, km y mejor ritmo (min/km).
+    cardio: [...cardio.values()]
+      .map(({ pacedMin, pacedKm, ...c }) => ({
+        ...c,
+        sessions: c.sessions.size,
+        minutes: Math.round(c.minutes * 10) / 10,
+        km: Math.round(c.km * 100) / 100,
+        bestPace: c.bestPace && Math.round(c.bestPace * 100) / 100,
+        avgPace: pace(pacedMin, pacedKm) && Math.round(pace(pacedMin, pacedKm) * 100) / 100,
+      }))
+      .sort((a, b) => b.minutes - a.minutes),
     trainedDays,
     topExercises: exerciseList.sort((a, b) => b.sets - a.sets).slice(0, 10),
     records,

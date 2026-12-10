@@ -17,6 +17,15 @@ con un **enlace único que contiene un token** (`https://tu-dominio/t/<token>`).
   - **Si olvidas terminar**: tras 1 h sin anotar series, al volver a abrir la app te pregunta
     si lo terminas, con la duración calculada hasta tu última serie (no hasta ahora). Si no
     respondes, a las 24 h se cierra solo y queda marcado como *Cerrada sola* para que lo revises.
+- **Cardio** (botón *+ Cardio*): eliges el tipo (trotadora, caminadora, escalera, elíptica,
+  bicicleta estática, remo, correr, saltar la cuerda… o creas otro con el grupo *Cardio*) y anotas
+  cada bloque con **minutos, km, ritmo (min/km), nivel de la máquina e inclinación (%)**.
+  - Minutos, km y ritmo se completan solos: con dos de ellos se calcula el tercero (y se muestra en km/h).
+    El ritmo se escribe como `6:30` (o `6.30`).
+  - Se compara con la vez anterior por distancia (y, con la misma distancia, por tiempo) y no arranca
+    el temporizador de descanso.
+  - No suma series, repeticiones ni volumen: el resumen muestra aparte los minutos y km de cardio, el
+    detalle por tipo con ritmo medio y mejor ritmo, y un gráfico de minutos de cardio.
 - **Rutinas propias**: cada usuario arma sus rutinas (p. ej. "Pierna", "Torso A") con varios
   ejercicios en orden, desde **Nueva → Mis rutinas** (o **Ejercicios → Mis rutinas**).
   - En **Nueva** eliges *Empezar una rutina* o un *Entrenamiento libre*.

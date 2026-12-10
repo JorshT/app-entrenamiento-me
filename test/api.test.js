@@ -404,3 +404,69 @@ test('ACCESS_TOKEN solo crea el espacio si la base está vacía', async () => {
   assert.equal((await db.one('SELECT COUNT(*)::int AS n FROM spaces')).n, 1);
   await db.close();
 });
+
+test('cardio: tipos, minutos, km, nivel e inclinación, separado de las series de pesas', async (t) => {
+  const { api } = await setup(t);
+  const exercises = (await api('GET', '/exercises')).body;
+  const byName = (n) => exercises.find((e) => e.name === n);
+  for (const n of ['Trotadora', 'Caminadora', 'Escalera (escaladora)', 'Elíptica']) assert.equal(byName(n)?.muscle, 'cardio', n);
+  const treadmill = byName('Trotadora');
+  const stairs = byName('Escalera (escaladora)');
+  const bench = byName('Press banca');
+
+  const created = await api('POST', '/sessions', {
+    date: '2026-09-29',
+    exercises: [
+      { exercise_id: bench.id, sets: [{ reps: 8, weight: 60 }] },
+      { exercise_id: treadmill.id, sets: [{ minutes: 30, distance_km: 5, incline: 2 }, { minutes: 10, distance_km: 1.25 }] },
+      { exercise_id: stairs.id, sets: [{ minutes: 15, level: 8 }] },
+    ],
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.body.exercises[0].sets, [{ reps: 8, weight: 60, rir: null }], 'las series de pesas no cambian');
+  assert.deepEqual(created.body.exercises[1].sets[0], { reps: null, weight: null, rir: null, minutes: 30, distance_km: 5, incline: 2 });
+  assert.deepEqual(created.body.exercises[2].sets[0], { reps: null, weight: null, rir: null, minutes: 15, level: 8 });
+
+  const bad = await api('POST', '/sessions', { date: '2026-09-29', exercises: [{ exercise_id: treadmill.id, sets: [{ minutes: -5 }] }] });
+  assert.equal(bad.status, 400);
+
+  const stats = (await api('GET', '/stats?period=week&date=2026-09-30&today=2026-09-30')).body;
+  assert.equal(stats.totals.sets, 1, 'el cardio no suma series de pesas');
+  assert.equal(stats.totals.volume, 480);
+  assert.equal(stats.totals.cardioMinutes, 55);
+  assert.equal(stats.totals.cardioKm, 6.3);
+  assert.equal(stats.totals.cardioSessions, 1);
+  assert.ok(!stats.muscles.some((m) => m.muscle === 'cardio'));
+  assert.ok(!stats.topExercises.some((e) => e.muscle === 'cardio'));
+  const tread = stats.cardio.find((c) => c.name === 'Trotadora');
+  assert.equal(tread.minutes, 40);
+  assert.equal(tread.km, 6.25);
+  assert.equal(tread.bestPace, 6);
+  assert.equal(tread.avgPace, 6.4);
+  const st = stats.cardio.find((c) => c.name === 'Escalera (escaladora)');
+  assert.equal(st.minutes, 15);
+  assert.equal(st.avgPace, null);
+  assert.equal(stats.buckets[1].cardio, 55);
+  assert.equal(stats.allTime.cardioMinutes, 55);
+  assert.equal(stats.allTime.sets, 1);
+
+  const hist = (await api('GET', `/exercises/${treadmill.id}/history`)).body;
+  assert.equal(hist.history[0].sets[1].distance_km, 1.25);
+});
+
+test('cardio: los usuarios que ya existían reciben los tipos nuevos una sola vez', async (t) => {
+  const { db, api } = await setup(t);
+  const stairs = (await api('GET', '/exercises')).body.find((e) => e.name === 'Escalera (escaladora)');
+  await api('DELETE', `/exercises/${stairs.id}`);
+  await db.query("DELETE FROM app_migrations WHERE name = '2026-12-tipos-cardio'");
+  await db.query("DELETE FROM exercises WHERE name = 'Trotadora'");
+  const schema = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'supabase', 'schema.sql'), 'utf8');
+  await db.exec(schema); // como al arrancar la app
+  let names = (await api('GET', '/exercises')).body.map((e) => e.name);
+  assert.ok(names.includes('Trotadora') && names.includes('Escalera (escaladora)'));
+  const again = (await api('GET', '/exercises')).body.find((e) => e.name === 'Escalera (escaladora)');
+  await api('DELETE', `/exercises/${again.id}`);
+  await db.exec(schema);
+  names = (await api('GET', '/exercises')).body.map((e) => e.name);
+  assert.ok(!names.includes('Escalera (escaladora)'), 'si lo borras no vuelve a aparecer');
+});

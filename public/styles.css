@@ -228,6 +228,8 @@ table.list a { text-decoration: none; }
 .sets td:last-child { width: 40px; }
 .sets input { text-align: center; padding: 6px 4px; min-height: 40px; }
 .sets .rir { width: 64px; }
+.sets.cardio input { padding: 6px 2px; font-size: .95rem; min-width: 0; }
+.sets.cardio td { padding: 3px 2px; }
 .ex-foot { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 10px; }
 .ex-foot .row { flex-wrap: nowrap; }
 .ex-foot label.field { flex: 1; }
@@ -267,6 +269,7 @@ table.list a { text-decoration: none; }
 .live-ex.collapsed .muted { flex-basis: 100%; }
 .live-ex:not(.collapsed) { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .live-add { width: 100%; margin-top: 12px; min-height: 50px; }
+.live-adds { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; }
 
 .beat { color: var(--accent); font-weight: 600; font-size: .85rem; }
 .beat.big { margin: -4px 0 10px; }
@@ -291,6 +294,11 @@ table.list a { text-decoration: none; }
 .stepper > div { display: flex; align-items: center; gap: 3px; }
 .stepper input { text-align: center; padding: 6px 2px; min-height: 46px; font-size: 1.15rem; font-weight: 700; min-width: 0; }
 .stepper .btn.icon { width: 32px; min-height: 46px; flex: none; font-size: 1.1rem; }
+/* Cardio: minutos y km con +/−; ritmo, nivel e inclinación como campos simples */
+.steppers.cardio { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.cardio-extra { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.cardio-extra input { font-size: 1.05rem; }
+[data-kmh]:empty { display: none; }
 .done-btn { min-height: 52px; font-size: 1.05rem; }
 
 .next-ex { width: 100%; margin-top: 10px; }
