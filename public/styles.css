@@ -298,6 +298,8 @@ table.list a { text-decoration: none; }
 .steppers.cardio { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .cardio-extra { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .cardio-extra input { font-size: 1.05rem; }
+.cardio-extra.stairs { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: end; }
+.cardio-extra.stairs [data-kmh] { padding-bottom: 14px; }
 [data-kmh]:empty { display: none; }
 .done-btn { min-height: 52px; font-size: 1.05rem; }
 

@@ -20,6 +20,8 @@ con un **enlace único que contiene un token** (`https://tu-dominio/t/<token>`).
 - **Cardio** (botón *+ Cardio*): eliges el tipo (trotadora, caminadora, escalera, elíptica,
   bicicleta estática, remo, correr, saltar la cuerda… o creas otro con el grupo *Cardio*) y anotas
   cada bloque con **minutos, km, ritmo (min/km), nivel de la máquina e inclinación (%)**.
+  - En la **escalera** se anotan **pisos** en vez de km (minutos, pisos y nivel), y el ritmo es
+    pisos por minuto. Cuenta como escalera cualquier tipo de cardio cuyo nombre tenga "escal" o "stair".
   - Minutos, km y ritmo se completan solos: con dos de ellos se calcula el tercero (y se muestra en km/h).
     El ritmo se escribe como `6:30` (o `6.30`).
   - Se compara con la vez anterior por distancia (y, con la misma distancia, por tiempo) y no arranca

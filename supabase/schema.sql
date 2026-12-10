@@ -72,6 +72,8 @@ ALTER TABLE sets ADD COLUMN IF NOT EXISTS minutes     double precision;
 ALTER TABLE sets ADD COLUMN IF NOT EXISTS distance_km double precision;
 ALTER TABLE sets ADD COLUMN IF NOT EXISTS level       double precision;
 ALTER TABLE sets ADD COLUMN IF NOT EXISTS incline     double precision;
+-- Escalera (escaladora): pisos subidos en vez de km.
+ALTER TABLE sets ADD COLUMN IF NOT EXISTS floors      integer;
 
 -- Rutinas propias de cada usuario: una lista ordenada de ejercicios para empezar un entrenamiento.
 CREATE TABLE IF NOT EXISTS routines (

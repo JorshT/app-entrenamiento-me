@@ -89,6 +89,7 @@ function parseSession(body, validExerciseIds, validRoutineId = () => false) {
           distance_km: optNum(s && s.distance_km, 0, 1000, 'distance_km'),
           level: optNum(s && s.level, 0, 1000, 'level'),
           incline: optNum(s && s.incline, -30, 60, 'incline'),
+          floors: optInt(s && s.floors, 0, 100000, 'floors'),
           done_at: optTime(s && s.done_at),
         })),
       };
@@ -137,7 +138,7 @@ async function getSession(q, spaceId, id) {
   );
   const sets = await q.query(
     `SELECT st.session_exercise_id, st.reps, st.weight, st.rir, st.done_at,
-            st.minutes, st.distance_km, st.level, st.incline
+            st.minutes, st.distance_km, st.level, st.incline, st.floors
        FROM sets st JOIN session_exercises se ON se.id = st.session_exercise_id
       WHERE se.session_id = $1 ORDER BY st.position`,
     [id]
@@ -157,7 +158,7 @@ async function getSession(q, spaceId, id) {
 }
 
 // Campos de cardio y hora de la serie: solo se incluyen si tienen valor (las series de pesas quedan igual que antes).
-const OPTIONAL_SET_FIELDS = ['done_at', 'minutes', 'distance_km', 'level', 'incline'];
+const OPTIONAL_SET_FIELDS = ['done_at', 'minutes', 'distance_km', 'level', 'incline', 'floors'];
 function compactSet(st) {
   const out = { ...st };
   for (const k of OPTIONAL_SET_FIELDS) if (out[k] === null || out[k] === undefined) delete out[k];
@@ -182,14 +183,14 @@ async function writeSessionChildren(q, sessionId, exercises) {
   );
   const idByPos = new Map(seIds.map((r) => [r.position, r.id]));
   const rows = exercises.flatMap((e, i) => e.sets.map((s, j) => [
-    idByPos.get(i), j, s.reps, s.weight, s.rir, s.done_at, s.minutes, s.distance_km, s.level, s.incline,
+    idByPos.get(i), j, s.reps, s.weight, s.rir, s.done_at, s.minutes, s.distance_km, s.level, s.incline, s.floors,
   ]));
   if (!rows.length) return;
   await q.query(
-    `INSERT INTO sets (session_exercise_id, position, reps, weight, rir, done_at, minutes, distance_km, level, incline)
+    `INSERT INTO sets (session_exercise_id, position, reps, weight, rir, done_at, minutes, distance_km, level, incline, floors)
      SELECT * FROM unnest($1::int[], $2::int[], $3::int[], $4::float8[], $5::int[], $6::timestamptz[],
-                          $7::float8[], $8::float8[], $9::float8[], $10::float8[])`,
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => rows.map((r) => r[k] ?? null))
+                          $7::float8[], $8::float8[], $9::float8[], $10::float8[], $11::int[])`,
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((k) => rows.map((r) => r[k] ?? null))
   );
 }
 
@@ -523,7 +524,7 @@ function createApp(dbOrGetter, { serveStatic = true } = {}) {
       [ex.id, req.space.id, limit, before ? before.date : null, before ? before.id : null]
     );
     const sets = await req.db.query(
-      `SELECT session_exercise_id, reps, weight, rir, minutes, distance_km, level, incline FROM sets
+      `SELECT session_exercise_id, reps, weight, rir, minutes, distance_km, level, incline, floors FROM sets
         WHERE session_exercise_id = ANY($1::int[]) ORDER BY position`,
       [entries.map((e) => e.id)]
     );

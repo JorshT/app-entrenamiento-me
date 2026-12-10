@@ -44,7 +44,14 @@
   // (min/km), nivel de la máquina e inclinación. El ritmo no se guarda: sale de minutos y km.
   const has = (v) => v !== null && v !== undefined && String(v).trim() !== '';
   const isCardioEx = (info) => !!info && info.muscle === 'cardio';
-  const isCardioSet = (s) => !!s && (has(s.minutes) || has(s.distance_km) || has(s.level) || has(s.incline));
+  const isCardioSet = (s) => !!s && (has(s.minutes) || has(s.distance_km) || has(s.level) || has(s.incline) || has(s.floors));
+  // Escalera (escaladora): se anotan pisos en vez de km, y el ritmo es pisos por minuto.
+  const isStairsEx = (info) => isCardioEx(info) && /escal|stair/i.test(info.name || '');
+  const floorsRate = (s) => {
+    const f = numOrNull(s.floors), m = numOrNull(s.minutes);
+    return f > 0 && m > 0 ? f / m : null;
+  };
+  const fmtFloorsRate = (r) => (r ? `${fmtNum(r, 1)} pisos/min` : '');
 
   // "6:30" (o "6.30" / "6,30") -> 6,5 min/km. Un número sin separador son minutos.
   function parsePace(v) {
@@ -76,6 +83,8 @@
       m !== null && `${fmtNum(m, 1)} min`,
       k !== null && `${fmtNum(k, 2)} km`,
       p && `${fmtPace(p)}/km`,
+      has(s.floors) && `${fmtNum(s.floors)} pisos`,
+      floorsRate(s) && fmtFloorsRate(floorsRate(s)),
       lv !== null && `niv. ${fmtNum(lv, 1)}`,
       inc !== null && `incl. ${fmtNum(inc, 1)}%`,
     ].filter(Boolean).join(' · ') || '–';
@@ -101,9 +110,11 @@
   const copySet = (s) => ({
     reps: s.reps ?? '', weight: s.weight ?? '', rir: s.rir ?? '',
     minutes: s.minutes ?? '', distance_km: s.distance_km ?? '', level: s.level ?? '', incline: s.incline ?? '',
-    pace: fmtPace(paceOf(s)), done_at: s.done_at,
+    floors: s.floors ?? '', pace: fmtPace(paceOf(s)), done_at: s.done_at,
   });
-  const emptySet = (info) => (isCardioEx(info)
+  const emptySet = (info) => (isStairsEx(info)
+    ? { minutes: '', floors: '', level: '' }
+    : isCardioEx(info)
     ? { minutes: '', distance_km: '', pace: '', level: '', incline: '' }
     : { reps: '', weight: '', rir: '' });
 
@@ -143,8 +154,10 @@
   // y si todo lo demás es igual, más nivel o inclinación.
   function cardioNums(s, prev) {
     const n = (o, f) => numOrNull(o[f]) || 0;
+    // "Distancia": km, o pisos en la escalera.
     return {
-      k: n(s, 'distance_km'), pk: n(prev, 'distance_km'), m: n(s, 'minutes'), pm: n(prev, 'minutes'),
+      k: n(s, 'distance_km') + n(s, 'floors'), pk: n(prev, 'distance_km') + n(prev, 'floors'),
+      unit: has(s.floors) || has(prev.floors) ? 'pisos' : 'km', m: n(s, 'minutes'), pm: n(prev, 'minutes'),
       l: n(s, 'level'), pl: n(prev, 'level'), i: n(s, 'incline'), pi: n(prev, 'incline'),
     };
   }
@@ -160,9 +173,9 @@
   // "+2,5 kg" / "+2 reps" / "−1 rep"   (cardio: "+0,5 km" / "−2 min" / "+1 niv.")
   function setDelta(s, prev) {
     if (isCardioSet(s) || isCardioSet(prev)) {
-      const { k, pk, m, pm, l, pl, i, pi } = cardioNums(s, prev);
+      const { k, pk, m, pm, l, pl, i, pi, unit } = cardioNums(s, prev);
       const sg = (n) => (n > 0 ? '+' : '−');
-      if (k !== pk && (m === pm || (k && pk))) return `${sg(k - pk)}${fmtNum(Math.abs(k - pk), 2)} km`;
+      if (k !== pk && (m === pm || (k && pk))) return `${sg(k - pk)}${fmtNum(Math.abs(k - pk), 2)} ${unit}`;
       if (m !== pm) return `${sg(m - pm)}${fmtNum(Math.abs(m - pm), 1)} min`;
       if (l !== pl) return `${sg(l - pl)}${fmtNum(Math.abs(l - pl), 1)} niv.`;
       if (i !== pi) return `${sg(i - pi)}${fmtNum(Math.abs(i - pi), 1)}% incl.`;
@@ -192,7 +205,10 @@
     if (!last || !last.sets.length || !sets.length) return false;
     if (sets.some(isCardioSet) || last.sets.some(isCardioSet)) {
       // Cardio: más km en total; con los mismos km, en menos tiempo; sin km, más minutos.
-      const sum = (list) => list.reduce((a, s) => ({ km: a.km + (numOrNull(s.distance_km) || 0), min: a.min + (numOrNull(s.minutes) || 0) }), { km: 0, min: 0 });
+      const sum = (list) => list.reduce((a, s) => ({
+        km: a.km + (numOrNull(s.distance_km) || 0) + (numOrNull(s.floors) || 0), // en la escalera, pisos
+        min: a.min + (numOrNull(s.minutes) || 0),
+      }), { km: 0, min: 0 });
       const a = sum(sets), b = sum(last.sets);
       if (a.km || b.km) return a.km > b.km || (a.km === b.km && a.min < b.min);
       return a.min > b.min;
@@ -220,9 +236,9 @@
           .map((s) => ({
             reps: numOrNull(s.reps), weight: numOrNull(s.weight), rir: numOrNull(s.rir),
             minutes: numOrNull(s.minutes), distance_km: numOrNull(s.distance_km), level: numOrNull(s.level), incline: numOrNull(s.incline),
-            done_at: s.done_at || null,
+            floors: numOrNull(s.floors), done_at: s.done_at || null,
           }))
-          .filter((s) => s.reps !== null || s.weight !== null || s.minutes !== null || s.distance_km !== null),
+          .filter((s) => s.reps !== null || s.weight !== null || s.minutes !== null || s.distance_km !== null || s.floors !== null),
       })),
     };
   }
@@ -588,7 +604,7 @@
           <div class="kpi"><div class="label">Esfuerzo medio</div><div class="value">${t.avgRpe ?? '—'}<small>${t.avgRpe ? ' RPE' : ''}</small></div>
             <span class="delta">${t.exercises} ejercicios distintos</span></div>
           ${t.cardioMinutes || s.previous.cardioMinutes ? `<div class="kpi"><div class="label">Cardio</div><div class="value">${fmtMin(t.cardioMinutes)}</div>
-            <span class="delta">${t.cardioKm ? `${fmtNum(t.cardioKm, 1)} km · ` : ''}${t.cardioSessions} sesión${t.cardioSessions === 1 ? '' : 'es'}</span>
+            <span class="delta">${t.cardioKm ? `${fmtNum(t.cardioKm, 1)} km · ` : ''}${t.cardioFloors ? `${fmtNum(t.cardioFloors)} pisos · ` : ''}${t.cardioSessions} ${t.cardioSessions === 1 ? 'sesión' : 'sesiones'}</span>
             ${delta(t.cardioMinutes, s.previous.cardioMinutes, prevLabel)}</div>` : ''}
         </div>
 
@@ -736,7 +752,7 @@
         <div><strong>${fmtMin(a.minutes)}</strong><span>entrenando</span></div>
         <div><strong>${fmtNum(a.sets)}</strong><span>series</span></div>
         <div><strong>${fmtKg(a.volume)}</strong><span>levantados</span></div>
-        ${a.cardioMinutes ? `<div><strong>${fmtMin(a.cardioMinutes)}</strong><span>de cardio${a.cardioKm ? ` · ${fmtNum(a.cardioKm, 1)} km` : ''}</span></div>` : ''}
+        ${a.cardioMinutes ? `<div><strong>${fmtMin(a.cardioMinutes)}</strong><span>de cardio${a.cardioKm ? ` · ${fmtNum(a.cardioKm, 1)} km` : ''}${a.cardioFloors ? ` · ${fmtNum(a.cardioFloors)} pisos` : ''}</span></div>` : ''}
         <div><strong>${a.weekStreak}</strong><span>semana${a.weekStreak === 1 ? '' : 's'} seguidas</span></div>
         <div><strong>${fmtNum(a.sessions / Math.max(1, a.daysSinceFirst / 7), 1)}</strong><span>sesiones/semana</span></div>
         <div><strong>${last}</strong><span>último entreno</span></div>
@@ -756,13 +772,14 @@
 
   function renderCardio(list) {
     return `<div class="table-wrap"><table class="list">
-      <thead><tr><th>Tipo</th><th class="n">Tiempo</th><th class="n">Km</th><th class="n">Ritmo medio</th><th class="n">Mejor ritmo</th></tr></thead>
+      <thead><tr><th>Tipo</th><th class="n">Tiempo</th><th class="n">Distancia</th><th class="n">Ritmo medio</th><th class="n">Mejor ritmo</th></tr></thead>
       <tbody>${list.map((c) => `<tr>
-        <td><a href="${L(`#/ejercicio/${c.id}`)}">${esc(c.name)}</a><br><span class="muted small">${c.sessions} sesión${c.sessions === 1 ? '' : 'es'}</span></td>
+        <td><a href="${L(`#/ejercicio/${c.id}`)}">${esc(c.name)}</a><br><span class="muted small">${c.sessions} ${c.sessions === 1 ? 'sesión' : 'sesiones'}</span></td>
         <td class="n">${fmtMin(c.minutes)}</td>
-        <td class="n">${c.km ? fmtNum(c.km, 2) : '—'}</td>
-        <td class="n">${c.avgPace ? `${fmtPace(c.avgPace)}/km<br><span class="muted small">${fmtKmh(c.avgPace)}</span>` : '—'}</td>
-        <td class="n">${c.bestPace ? `${fmtPace(c.bestPace)}/km` : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+        <td class="n">${[c.km && `${fmtNum(c.km, 2)} km`, c.floors && `${fmtNum(c.floors)} pisos`].filter(Boolean).join('<br>') || '—'}</td>
+        <td class="n">${c.avgPace ? `${fmtPace(c.avgPace)}/km<br><span class="muted small">${fmtKmh(c.avgPace)}</span>`
+          : c.avgFloorsPerMin ? fmtFloorsRate(c.avgFloorsPerMin) : '—'}</td>
+        <td class="n">${c.bestPace ? `${fmtPace(c.bestPace)}/km` : c.bestFloorsPerMin ? fmtFloorsRate(c.bestFloorsPerMin) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
   function renderRecords(list) {
@@ -865,7 +882,7 @@
           <section class="week-group">
             <header>
               <strong>${w === thisWeek ? 'Esta semana' : w === addDays(thisWeek, -7) ? 'Semana pasada' : `Semana del ${fmtDate(w)} ${w.slice(0, 4) !== thisWeek.slice(0, 4) ? w.slice(0, 4) : ''}`}</strong>
-              <span>${items.length} sesión${items.length === 1 ? '' : 'es'} · ${items.reduce((a, s) => a + s.set_count, 0)} series · ${fmtMin(items.reduce((a, s) => a + (s.duration_min || 0), 0))}</span>
+              <span>${items.length} ${items.length === 1 ? 'sesión' : 'sesiones'} · ${items.reduce((a, s) => a + s.set_count, 0)} series · ${fmtMin(items.reduce((a, s) => a + (s.duration_min || 0), 0))}</span>
             </header>
             ${items.map(sessionItem).join('')}
           </section>`).join('')
@@ -996,6 +1013,7 @@
       exList.innerHTML = draft.exercises.map((ex, i) => {
         const info = state.exById.get(ex.exercise_id) || { name: '¿?', muscle: 'otro', secondary: [] };
         const cardio = isCardioEx(info);
+        const stairs = isStairsEx(info);
         const cin = (s, j, f, label, ph = '') => `<input inputmode="decimal" data-i="${i}" data-j="${j}" data-f="${f}" value="${esc(s[f] ?? '')}" placeholder="${ph}" aria-label="${label} bloque ${j + 1}">`;
         return `
           <div class="ex-card" data-i="${i}">
@@ -1009,7 +1027,18 @@
               <button type="button" class="btn ghost icon" data-act="remove-ex" data-i="${i}" aria-label="Quitar ejercicio">✕</button>
             </div>
             <div class="ex-last" id="last-${i}"></div>
-            ${cardio ? `<table class="sets cardio">
+            ${stairs ? `<table class="sets cardio">
+              <thead><tr><th>#</th><th>Min</th><th>Pisos</th><th>Nivel</th><th></th></tr></thead>
+              <tbody>${ex.sets.map((s, j) => `
+                <tr>
+                  <td>${j + 1}</td>
+                  <td>${cin(s, j, 'minutes', 'Minutos')}</td>
+                  <td>${cin(s, j, 'floors', 'Pisos', '–')}</td>
+                  <td>${cin(s, j, 'level', 'Nivel', '–')}</td>
+                  <td><button type="button" class="btn ghost icon" data-act="remove-set" data-i="${i}" data-j="${j}" aria-label="Quitar bloque">−</button></td>
+                </tr>`).join('')}
+              </tbody>
+            </table>` : cardio ? `<table class="sets cardio">
               <thead><tr><th>#</th><th>Min</th><th>Km</th><th>Ritmo</th><th>Nivel</th><th>Incl.%</th><th></th></tr></thead>
               <tbody>${ex.sets.map((s, j) => `
                 <tr>
@@ -1093,7 +1122,7 @@
           ex.sets.splice(Number(b.dataset.j), 1);
           break;
         case 'remove-ex':
-          if (ex.sets.some((s) => s.reps || s.weight || s.minutes || s.distance_km) && !confirm('¿Quitar este ejercicio y sus series?')) return;
+          if (ex.sets.some((s) => s.reps || s.weight || s.minutes || s.distance_km || s.floors) && !confirm('¿Quitar este ejercicio y sus series?')) return;
           draft.exercises.splice(i, 1);
           break;
         case 'up':
@@ -1346,8 +1375,8 @@
       const prev = ex.sets[ex.sets.length - 1];
       const src = target || prev || {};
       if (isCardioEx(state.exById.get(ex.exercise_id))) {
-        const { minutes, distance_km, level, incline, pace } = copySet(src);
-        return { minutes, distance_km, level, incline, pace };
+        const { minutes, distance_km, level, incline, pace, floors } = copySet(src);
+        return { minutes, distance_km, level, incline, pace, floors };
       }
       const weight = target && prev && (prev.weight || 0) > (target.weight || 0) ? prev.weight : src.weight;
       return { reps: src.reps ?? '', weight: weight ?? '', rir: '' };
@@ -1358,7 +1387,11 @@
     // en pantalla (menos el que estás escribiendo).
     const setNext = (ex, f, value, typing = null) => {
       let v = { ...nextOf(ex), [f]: value };
-      if (isCardioEx(state.exById.get(ex.exercise_id))) {
+      const info = state.exById.get(ex.exercise_id);
+      if (isStairsEx(info)) {
+        const rate = $('.next-set [data-kmh]', list);
+        if (rate) rate.textContent = fmtFloorsRate(floorsRate(v));
+      } else if (isCardioEx(info)) {
         v = linkCardio(v, f);
         for (const k of ['minutes', 'distance_km', 'pace']) {
           const inp = $(`.next-set input[data-next="${k}"]`, list);
@@ -1411,6 +1444,7 @@
         const next = nextOf(ex);
         const target = last?.sets[ex.sets.length];
         const cardio = isCardioEx(info);
+        const stairs = isStairsEx(info);
         return `
           <div class="ex-card live-ex" data-i="${i}">
             <div class="ex-head">
@@ -1431,7 +1465,19 @@
                 ${cmpLabel(s, last?.sets[j])}
                 <button type="button" class="btn ghost icon" data-act="edit-set" data-i="${i}" data-j="${j}" aria-label="Editar serie ${j + 1}">✎</button>
               </li>`).join('')}</ol>` : ''}
-            ${cardio ? `
+            ${stairs ? `
+            <div class="next-set" data-i="${i}">
+              <div class="next-label">${ex.sets.length ? `Bloque ${ex.sets.length + 1}` : 'Anota tu escalera'}${target ? ` · a superar: <strong>${esc(fmtSet(target))}</strong>` : ''}</div>
+              <div class="steppers cardio">
+                ${stepper('minutes', 'Minutos', next.minutes, 1, 'decimal')}
+                ${stepper('floors', 'Pisos', next.floors, 5, 'numeric')}
+              </div>
+              <div class="cardio-extra stairs">
+                <label class="stepper"><span>Nivel</span><input inputmode="decimal" data-next="level" value="${esc(next.level)}" placeholder="–" aria-label="Nivel de la escaladora"></label>
+                <div class="muted small" data-kmh>${esc(fmtFloorsRate(floorsRate(next)))}</div>
+              </div>
+              <button type="button" class="btn done-btn" data-act="done" data-i="${i}">✓ Cardio hecho</button>
+            </div>` : cardio ? `
             <div class="next-set" data-i="${i}">
               <div class="next-label">${ex.sets.length ? `Bloque ${ex.sets.length + 1}` : 'Anota tu cardio'}${target ? ` · a superar: <strong>${esc(fmtSet(target))}</strong>` : ''}</div>
               <div class="steppers cardio">
@@ -1510,13 +1556,17 @@
         case 'done': {
           const v = nextOf(ex);
           const cardio = isCardioEx(state.exById.get(ex.exercise_id));
-          const set = cardio
+          const stairs = isStairsEx(state.exById.get(ex.exercise_id));
+          const set = stairs
+            ? { minutes: numOrNull(v.minutes), floors: numOrNull(v.floors), level: numOrNull(v.level), done_at: new Date().toISOString() }
+            : cardio
             ? {
               minutes: numOrNull(v.minutes), distance_km: numOrNull(v.distance_km), level: numOrNull(v.level),
               incline: numOrNull(v.incline), done_at: new Date().toISOString(),
             }
             : { reps: numOrNull(v.reps), weight: numOrNull(v.weight), rir: numOrNull(v.rir), done_at: new Date().toISOString() };
-          if (cardio && set.minutes === null && set.distance_km === null) { toast('Anota los minutos o los km', true); return; }
+          if (stairs && set.minutes === null && set.floors === null) { toast('Anota los minutos o los pisos', true); return; }
+          if (cardio && !stairs && set.minutes === null && set.distance_km === null) { toast('Anota los minutos o los km', true); return; }
           if (!cardio && set.reps === null && set.weight === null) { toast('Anota las reps o los kilos', true); return; }
           const prev = last?.sets[ex.sets.length];
           const wasBeaten = beatLast(ex.sets, last);
@@ -1654,11 +1704,16 @@
   function editLiveSet(ex, j, onDone) {
     const s = ex.sets[j];
     const cardio = isCardioEx(state.exById.get(ex.exercise_id));
+    const stairs = isStairsEx(state.exById.get(ex.exercise_id));
     const m = openModal(`
       <form method="dialog" id="set-form" autocomplete="off">
         <div class="modal-head"><h2>${cardio ? 'Bloque' : 'Serie'} ${j + 1}</h2><button type="button" class="btn ghost icon" data-close aria-label="Cerrar">✕</button></div>
         <div class="modal-body">
-          ${cardio ? `<div class="fields">
+          ${stairs ? `<div class="fields">
+            <label class="field">Minutos<input inputmode="decimal" name="minutes" value="${esc(s.minutes ?? '')}"></label>
+            <label class="field">Pisos<input inputmode="numeric" name="floors" value="${esc(s.floors ?? '')}" placeholder="–"></label>
+            <label class="field">Nivel<input inputmode="decimal" name="level" value="${esc(s.level ?? '')}" placeholder="–"></label>
+          </div>` : cardio ? `<div class="fields">
             <label class="field">Minutos<input inputmode="decimal" name="minutes" value="${esc(s.minutes ?? '')}"></label>
             <label class="field">Km<input inputmode="decimal" name="distance_km" value="${esc(s.distance_km ?? '')}" placeholder="–"></label>
             <label class="field">Ritmo (min/km)<input inputmode="decimal" name="pace" value="${esc(fmtPace(paceOf(s)))}" placeholder="m:ss"></label>
@@ -1682,7 +1737,7 @@
       m.close();
       onDone();
     });
-    if (cardio) {
+    if (cardio && !stairs) {
       // Minutos, km y ritmo se completan entre sí, igual que al anotar.
       $('#set-form', m).addEventListener('input', (e) => {
         const f = e.target.name;
@@ -1695,6 +1750,14 @@
     $('#set-form', m).addEventListener('submit', (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      if (stairs) {
+        const set = { minutes: numOrNull(fd.get('minutes')), floors: numOrNull(fd.get('floors')), level: numOrNull(fd.get('level')) };
+        if (set.minutes === null && set.floors === null) { toast('Anota los minutos o los pisos', true); return; }
+        ex.sets[j] = { ...copySet(set), done_at: s.done_at };
+        m.close();
+        onDone();
+        return;
+      }
       if (cardio) {
         const set = {
           minutes: numOrNull(fd.get('minutes')), distance_km: numOrNull(fd.get('distance_km')),
@@ -1800,6 +1863,7 @@
     const cardioSets = s.exercises.filter(isCardioEx).flatMap((ex) => ex.sets);
     const cardioMin = cardioSets.reduce((a, x) => a + (numOrNull(x.minutes) || 0), 0);
     const cardioKm = cardioSets.reduce((a, x) => a + (numOrNull(x.distance_km) || 0), 0);
+    const cardioFloors = cardioSets.reduce((a, x) => a + (numOrNull(x.floors) || 0), 0);
     const cmpLabel = (set, prev) => {
       const c = compareSet(set, prev);
       if (c === 'new') return '';
@@ -1826,7 +1890,7 @@
           <div class="kpi"><div class="label">Series</div><div class="value">${allSets.length}</div><span class="delta">${fmtNum(reps)} reps</span></div>
           <div class="kpi"><div class="label">Volumen</div><div class="value">${volume ? fmtKg(volume) : '—'}</div></div>
           <div class="kpi"><div class="label">Peso corporal</div><div class="value">${s.bodyweight ? `${fmtNum(s.bodyweight, 2)}<small> kg</small>` : '—'}</div></div>
-          ${cardioSets.length ? `<div class="kpi"><div class="label">Cardio</div><div class="value">${fmtMin(cardioMin)}</div><span class="delta">${cardioKm ? `${fmtNum(cardioKm, 2)} km` : ''}</span></div>` : ''}
+          ${cardioSets.length ? `<div class="kpi"><div class="label">Cardio</div><div class="value">${fmtMin(cardioMin)}</div><span class="delta">${[cardioKm && `${fmtNum(cardioKm, 2)} km`, cardioFloors && `${fmtNum(cardioFloors)} pisos`].filter(Boolean).join(' · ')}</span></div>` : ''}
         </div>
         ${s.notes ? `<section class="card"><h2>Comentarios de la sesión</h2><p class="note">${esc(s.notes)}</p></section>` : ''}
         <section>
@@ -1845,7 +1909,17 @@
               <div class="ex-last">${prev
                 ? `Vez anterior (${fmtDate(prev.date)}): ${esc(fmtSets(prev.sets) || 'sin series')}`
                 : 'Primera vez que registra este ejercicio.'}</div>
-              ${ex.sets.length && isCardioEx(ex) ? `<table class="sets read">
+              ${ex.sets.length && isStairsEx(ex) ? `<table class="sets read">
+                <thead><tr><th>#</th><th>Min</th><th>Pisos</th><th>Pisos/min</th><th>Nivel</th><th>vs. anterior</th></tr></thead>
+                <tbody>${ex.sets.map((set, j) => {
+                  const v = (x, d) => (has(x) ? fmtNum(x, d) : '–');
+                  const r = floorsRate(set);
+                  return `<tr>
+                  <td>${j + 1}</td><td>${v(set.minutes, 1)}</td><td>${v(set.floors, 0)}</td>
+                  <td>${r ? fmtNum(r, 1) : '–'}</td><td>${v(set.level, 1)}</td>
+                  <td>${cmpLabel(set, prev && prev.sets[j])}</td></tr>`;
+                }).join('')}
+                </tbody></table>` : ex.sets.length && isCardioEx(ex) ? `<table class="sets read">
                 <thead><tr><th>#</th><th>Min</th><th>Km</th><th>Ritmo</th><th>Nivel</th><th>Incl.</th><th>vs. anterior</th></tr></thead>
                 <tbody>${ex.sets.map((set, j) => {
                   const p = paceOf(set);
@@ -2151,15 +2225,20 @@
   // Ficha de un tipo de cardio: tiempo, km y ritmo en vez de kilos y 1RM.
   function renderCardioExercise(ex, hist) {
     const tot = (sets, f) => sets.reduce((a, x) => a + (numOrNull(x[f]) || 0), 0);
+    const stairs = isStairsEx(ex);
     const rows = hist.map((x) => {
-      const min = tot(x.sets, 'minutes'), km = tot(x.sets, 'distance_km');
+      const min = tot(x.sets, 'minutes'), km = tot(x.sets, 'distance_km'), floors = tot(x.sets, 'floors');
       const paced = x.sets.filter(paceOf);
       const p = paced.length ? tot(paced, 'minutes') / tot(paced, 'distance_km') : null;
-      return { ...x, min, km, pace: p };
+      const climbed = x.sets.filter(floorsRate);
+      const fpm = climbed.length ? tot(climbed, 'floors') / tot(climbed, 'minutes') : null;
+      return { ...x, min, km, floors, pace: p, fpm };
     });
     const totalMin = rows.reduce((a, r) => a + r.min, 0);
     const totalKm = rows.reduce((a, r) => a + r.km, 0);
+    const totalFloors = rows.reduce((a, r) => a + r.floors, 0);
     const best = rows.map((r) => r.pace).filter(Boolean).sort((a, b) => a - b)[0];
+    const bestFpm = rows.map((r) => r.fpm).filter(Boolean).sort((a, b) => b - a)[0];
     view.innerHTML = `
       <div class="page-head">
         <div>
@@ -2176,10 +2255,13 @@
         <div class="kpis">
           <div class="kpi"><div class="label">Sesiones</div><div class="value">${hist.length}</div></div>
           <div class="kpi"><div class="label">Tiempo total</div><div class="value">${totalMin ? fmtMin(totalMin) : '—'}</div></div>
+          ${stairs ? `
+          <div class="kpi"><div class="label">Pisos totales</div><div class="value">${totalFloors ? fmtNum(totalFloors) : '—'}</div></div>
+          <div class="kpi"><div class="label">Mejor ritmo</div><div class="value">${bestFpm ? `${fmtNum(bestFpm, 1)}<small> pisos/min</small>` : '—'}</div></div>` : `
           <div class="kpi"><div class="label">Distancia total</div><div class="value">${totalKm ? `${fmtNum(totalKm, 1)}<small> km</small>` : '—'}</div></div>
-          <div class="kpi"><div class="label">Mejor ritmo</div><div class="value">${best ? `${fmtPace(best)}<small> /km</small>` : '—'}</div>${best ? `<span class="delta">${fmtKmh(best)}</span>` : ''}</div>
+          <div class="kpi"><div class="label">Mejor ritmo</div><div class="value">${best ? `${fmtPace(best)}<small> /km</small>` : '—'}</div>${best ? `<span class="delta">${fmtKmh(best)}</span>` : ''}</div>`}
         </div>
-        ${hist.length > 1 ? '<section class="card"><h2>Progreso <small>minutos y km por sesión</small></h2><div class="chart-box"><canvas id="chart-ex"></canvas></div></section>' : ''}
+        ${hist.length > 1 ? `<section class="card"><h2>Progreso <small>minutos y ${stairs ? 'pisos' : 'km'} por sesión</small></h2><div class="chart-box"><canvas id="chart-ex"></canvas></div></section>` : ''}
         <section class="card">
           <h2>Historial</h2>
           ${rows.length ? `<div class="table-wrap"><table class="list">
@@ -2187,7 +2269,7 @@
             <tbody>${rows.map((x) => `<tr>
               <td><a href="${L(`#/sesion/${x.session_id}`)}">${fmtDate(x.date, { day: 'numeric', month: 'short', year: '2-digit' })}</a>${x.title ? `<br><span class="muted small">${esc(x.title)}</span>` : ''}</td>
               <td>${esc(fmtSets(x.sets)) || '—'}${x.notes ? `<br><span class="muted small">${esc(x.notes)}</span>` : ''}</td>
-              <td class="n">${x.pace ? `${fmtPace(x.pace)}/km` : '—'}</td></tr>`).join('')}</tbody></table></div>`
+              <td class="n">${x.pace ? `${fmtPace(x.pace)}/km` : x.fpm ? fmtFloorsRate(x.fpm) : '—'}</td></tr>`).join('')}</tbody></table></div>`
             : `<p class="muted">${ro() ? 'Aún no registra' : 'Aún no has registrado'} este cardio.</p>`}
         </section>
       </div>`;
@@ -2212,7 +2294,7 @@
         data: {
           labels: chron.map((x) => fmtDate(x.date, { day: 'numeric', month: 'short' })),
           datasets: [
-            { type: 'line', label: 'Km', data: chron.map((x) => x.km || null), borderColor: accent, backgroundColor: accent, tension: 0.3, yAxisID: 'y', spanGaps: true },
+            { type: 'line', label: stairs ? 'Pisos' : 'Km', data: chron.map((x) => (stairs ? x.floors : x.km) || null), borderColor: accent, backgroundColor: accent, tension: 0.3, yAxisID: 'y', spanGaps: true },
             { type: 'bar', label: 'Minutos', data: chron.map((x) => Math.round(x.min * 10) / 10), backgroundColor: `${MUSCLE_COLORS.cardio}88`, yAxisID: 'y2', borderRadius: 3 },
           ],
         },
@@ -2375,7 +2457,7 @@
     const users = await api('GET', `/admin/users?today=${todayIso()}`);
     const activity = (u) => {
       if (!u.sessions) return 'Aún no entrena';
-      return `${u.sessions} sesión${u.sessions === 1 ? '' : 'es'} · ${u.week} esta semana · última: ${fmtDate(u.last_date)}`;
+      return `${u.sessions} ${u.sessions === 1 ? 'sesión' : 'sesiones'} · ${u.week} esta semana · última: ${fmtDate(u.last_date)}`;
     };
     view.innerHTML = `
       <div class="page-head">

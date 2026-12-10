@@ -27,7 +27,7 @@ function loadRows(db, spaceId, from, to) {
   return db.query(
       `SELECT s.id AS session_id, s.date, s.duration_min, s.rpe,
               se.id AS se_id, e.id AS exercise_id, e.name AS exercise, e.muscle, e.secondary,
-              st.id AS set_id, st.reps, st.weight, st.minutes, st.distance_km
+              st.id AS set_id, st.reps, st.weight, st.minutes, st.distance_km, st.floors
          FROM sessions s
          LEFT JOIN session_exercises se ON se.session_id = s.id
          LEFT JOIN exercises e ON e.id = se.exercise_id
@@ -41,7 +41,7 @@ function loadRows(db, spaceId, from, to) {
 function emptyTotals() {
   return {
     sessions: 0, days: 0, minutes: 0, sets: 0, reps: 0, volume: 0, avgRpe: null, exercises: 0,
-    cardioMinutes: 0, cardioKm: 0, cardioSessions: 0,
+    cardioMinutes: 0, cardioKm: 0, cardioFloors: 0, cardioSessions: 0,
   };
 }
 
@@ -58,6 +58,7 @@ function computeTotals(rows) {
     if (r.set_id && isCardio(r)) {
       t.cardioMinutes += r.minutes || 0;
       t.cardioKm += r.distance_km || 0;
+      t.cardioFloors += r.floors || 0;
       cardioSessions.add(r.session_id);
     } else if (r.set_id) {
       t.sets += 1;
@@ -157,7 +158,8 @@ async function allTime(db, spaceId, today) {
     `SELECT COUNT(st.id) FILTER (WHERE e.muscle <> 'cardio')::int AS sets,
             COALESCE(SUM(st.reps * st.weight) FILTER (WHERE e.muscle <> 'cardio'), 0)::float8 AS volume,
             COALESCE(SUM(st.minutes) FILTER (WHERE e.muscle = 'cardio'), 0)::float8 AS cardio_minutes,
-            COALESCE(SUM(st.distance_km) FILTER (WHERE e.muscle = 'cardio'), 0)::float8 AS cardio_km
+            COALESCE(SUM(st.distance_km) FILTER (WHERE e.muscle = 'cardio'), 0)::float8 AS cardio_km,
+            COALESCE(SUM(st.floors) FILTER (WHERE e.muscle = 'cardio'), 0)::int AS cardio_floors
        FROM sets st
        JOIN session_exercises se ON se.id = st.session_exercise_id
        JOIN exercises e ON e.id = se.exercise_id
@@ -174,6 +176,7 @@ async function allTime(db, spaceId, today) {
     volume: Math.round(sets.volume),
     cardioMinutes: Math.round(sets.cardio_minutes),
     cardioKm: Math.round(sets.cardio_km * 10) / 10,
+    cardioFloors: sets.cardio_floors,
     daysSinceFirst: row.first ? D.diffDays(row.first, today) + 1 : 0,
     daysSinceLast: row.last ? D.diffDays(row.last, today) : null,
     weekStreak: await weekStreak(db, spaceId, today),
@@ -236,11 +239,19 @@ async function computeStats(db, space, { period = 'week', date, today }) {
       const c = cardio.get(r.exercise_id) || {
         id: r.exercise_id, name: r.exercise, sessions: new Set(), blocks: 0, minutes: 0, km: 0, bestPace: null,
         pacedMin: 0, pacedKm: 0, // solo los bloques con tiempo y distancia, para el ritmo medio
+        floors: 0, floorsTimed: 0, floorsMin: 0, bestFloorsPerMin: null, // escalera: pisos y pisos por minuto
       };
       c.sessions.add(r.session_id);
       c.blocks += 1;
       c.minutes += r.minutes || 0;
       c.km += r.distance_km || 0;
+      c.floors += r.floors || 0;
+      if (r.floors > 0 && r.minutes > 0) {
+        c.floorsTimed += r.floors;
+        c.floorsMin += r.minutes;
+        const fpm = r.floors / r.minutes;
+        if (c.bestFloorsPerMin === null || fpm > c.bestFloorsPerMin) c.bestFloorsPerMin = fpm;
+      }
       const p = pace(r.minutes, r.distance_km);
       if (p) {
         if (c.bestPace === null || p < c.bestPace) c.bestPace = p;
@@ -347,13 +358,15 @@ async function computeStats(db, space, { period = 'week', date, today }) {
     })),
     // Cardio por tipo (trotadora, escalera…): minutos, km y mejor ritmo (min/km).
     cardio: [...cardio.values()]
-      .map(({ pacedMin, pacedKm, ...c }) => ({
+      .map(({ pacedMin, pacedKm, floorsTimed, floorsMin, ...c }) => ({
         ...c,
         sessions: c.sessions.size,
         minutes: Math.round(c.minutes * 10) / 10,
         km: Math.round(c.km * 100) / 100,
         bestPace: c.bestPace && Math.round(c.bestPace * 100) / 100,
         avgPace: pace(pacedMin, pacedKm) && Math.round(pace(pacedMin, pacedKm) * 100) / 100,
+        avgFloorsPerMin: floorsMin ? Math.round((floorsTimed / floorsMin) * 10) / 10 : null,
+        bestFloorsPerMin: c.bestFloorsPerMin && Math.round(c.bestFloorsPerMin * 10) / 10,
       }))
       .sort((a, b) => b.minutes - a.minutes),
     trainedDays,

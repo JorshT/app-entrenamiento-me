@@ -419,13 +419,13 @@ test('cardio: tipos, minutos, km, nivel e inclinación, separado de las series d
     exercises: [
       { exercise_id: bench.id, sets: [{ reps: 8, weight: 60 }] },
       { exercise_id: treadmill.id, sets: [{ minutes: 30, distance_km: 5, incline: 2 }, { minutes: 10, distance_km: 1.25 }] },
-      { exercise_id: stairs.id, sets: [{ minutes: 15, level: 8 }] },
+      { exercise_id: stairs.id, sets: [{ minutes: 15, floors: 60, level: 8 }] },
     ],
   });
   assert.equal(created.status, 201);
   assert.deepEqual(created.body.exercises[0].sets, [{ reps: 8, weight: 60, rir: null }], 'las series de pesas no cambian');
   assert.deepEqual(created.body.exercises[1].sets[0], { reps: null, weight: null, rir: null, minutes: 30, distance_km: 5, incline: 2 });
-  assert.deepEqual(created.body.exercises[2].sets[0], { reps: null, weight: null, rir: null, minutes: 15, level: 8 });
+  assert.deepEqual(created.body.exercises[2].sets[0], { reps: null, weight: null, rir: null, minutes: 15, level: 8, floors: 60 });
 
   const bad = await api('POST', '/sessions', { date: '2026-09-29', exercises: [{ exercise_id: treadmill.id, sets: [{ minutes: -5 }] }] });
   assert.equal(bad.status, 400);
@@ -446,6 +446,10 @@ test('cardio: tipos, minutos, km, nivel e inclinación, separado de las series d
   const st = stats.cardio.find((c) => c.name === 'Escalera (escaladora)');
   assert.equal(st.minutes, 15);
   assert.equal(st.avgPace, null);
+  assert.equal(st.floors, 60);
+  assert.equal(st.avgFloorsPerMin, 4);
+  assert.equal(stats.totals.cardioFloors, 60);
+  assert.equal(stats.allTime.cardioFloors, 60);
   assert.equal(stats.buckets[1].cardio, 55);
   assert.equal(stats.allTime.cardioMinutes, 55);
   assert.equal(stats.allTime.sets, 1);
